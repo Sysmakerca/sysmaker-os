@@ -1,0 +1,60 @@
+menu "SysMaker OS"
+
+    config NET_HOSTNAME
+        string "Hostname"
+        default "sysmaker-device"
+        help
+            Name on your network. The board's page is at http://<hostname>.local
+            (mDNS), and the router lists it under this name.
+
+    config NET_AP_SSID_PREFIX
+        string "Setup network name"
+        default "SysMaker"
+        help
+            In setup mode the board opens its own Wi-Fi network named
+            <prefix>-XXXX, where XXXX comes from the board's MAC address.
+
+    config NET_AP_PASSWORD
+        string "Setup network password"
+        default "sysmaker"
+        help
+            Password for the setup network: 8 to 63 characters, or empty for an
+            open network.
+
+    config NET_SETUP_TIMEOUT_MIN
+        int "Setup mode timeout (minutes)"
+        range 1 1440
+        default 5
+        help
+            When a network is saved but the board can't reach it, setup mode
+            restarts the board after this long with nobody connected, so it
+            tries the saved network again (for example after a power cut,
+            when the router takes longer to boot than the board).
+
+    config NET_RESET_GPIO
+        int "Forget Wi-Fi button GPIO"
+        range 0 48
+        default 0
+        help
+            Hold this button for 5 seconds to erase the saved network and go
+            back to setup mode. GPIO 0 is the BOOT button.
+
+    config NET_MQTT_URI
+        string "MQTT broker"
+        default "mqtts://mqtt.sysmakerca.com:8883"
+        help
+            The SysMaker MQTT broker. The board connects with the client
+            certificate in its factory data (tools/provision.sh) and trusts
+            only the SysMaker Device CA (certs/) for the broker.
+
+    config NET_TELEMETRY_SECONDS
+        int "Telemetry every (seconds), until the portal says"
+        range 10 3600
+        default 60
+        help
+            How often the board sends telemetry before the portal has sent
+            its settings (cmd/config), which then replace this and are kept
+            on the board. The portal counts a board as silent after
+            max(3 min, 2.5 x its telemetry interval).
+
+endmenu

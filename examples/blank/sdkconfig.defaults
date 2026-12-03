@@ -1,0 +1,7 @@
+# In this repository the partition table is two folders up; a device project
+# leaves this out (the OS baseline points at sysmaker-os/partitions.csv).
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../partitions.csv"
+
+# The device's names on the network and in setup mode.
+CONFIG_NET_HOSTNAME="sysmaker-blank"
+CONFIG_NET_AP_SSID_PREFIX="SysMakerBlank"

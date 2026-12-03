@@ -1,0 +1,36 @@
+# SysMaker OS baseline. A device project lists this file first in
+# SDKCONFIG_DEFAULTS and its own sdkconfig.defaults after it (board: PSRAM,
+# names, GPIOs, ...), so its settings win.
+CONFIG_IDF_TARGET="esp32s3"
+
+# Flash: the OS partition table is for 4 MB.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Partitions: two OTA app slots, factory data, core dump (partitions.csv; the
+# path is from the device project, with this repository as sysmaker-os/).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="sysmaker-os/partitions.csv"
+
+# OTA: new firmware has to confirm it works (net.cpp), otherwise the
+# bootloader goes back to the previous one on the next reset.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# The setup portal holds sockets for DNS plus several HTTP clients.
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# Crash reports (crash_report.cpp): a core dump (ELF) in the coredump
+# partition, with the full SHA-256 of the build's ELF so the portal finds it.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
+
+# Events raised while offline wait in the MQTT outbox; the default throws them
+# away after 30 s, so keep them a day.
+CONFIG_MQTT_USE_CUSTOM_CONFIG=y
+CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=86400000
+
+# The Wi-Fi event handlers raise events (cJSON) and the debug log formats lines.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# The debug log's "debug" and "verbose" levels need those lines compiled in
+# (the default level stays info).
+CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE=y

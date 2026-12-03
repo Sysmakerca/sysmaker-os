@@ -1,0 +1,13 @@
+## Managed components SysMaker OS needs (the device adds its own in main/idf_component.yml).
+dependencies:
+  idf:
+    version: '>=6.1.0'
+  # MQTT client (no longer bundled with ESP-IDF 6) and JSON for its messages.
+  espressif/mqtt:
+    version: "*"
+    public: true
+  espressif/cjson:
+    version: "*"
+    public: true
+  # The board's page at http://<hostname>.local
+  espressif/mdns: ^1.15.1
