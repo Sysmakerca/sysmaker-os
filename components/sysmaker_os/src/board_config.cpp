@@ -1,5 +1,5 @@
 // The portal's settings for this board (cmd/config): telemetry interval and
-// fields, and the debug level. See board_config.h.
+// fields, the debug level, and Bluetooth on or off. See board_config.h.
 #include "board_config.h"
 
 #include <algorithm>
@@ -29,7 +29,7 @@ BoardConfig s_config;
 bool same(const BoardConfig &a, const BoardConfig &b)
 {
     return a.telemetry_interval == b.telemetry_interval && a.telemetry_fields == b.telemetry_fields &&
-           a.debug_level == b.debug_level;
+           a.debug_level == b.debug_level && a.bluetooth_enabled == b.bluetooth_enabled;
 }
 
 void save(const BoardConfig &config)
@@ -42,6 +42,7 @@ void save(const BoardConfig &config)
     nvs_set_u16(handle, "interval", static_cast<uint16_t>(config.telemetry_interval));
     nvs_set_u32(handle, "fields", config.telemetry_fields);
     nvs_set_u8(handle, "debug", static_cast<uint8_t>(config.debug_level));
+    nvs_set_u8(handle, "bluetooth", config.bluetooth_enabled ? 1 : 0);
     nvs_commit(handle);
     nvs_close(handle);
 }
@@ -57,8 +58,8 @@ void log_config(const char *what, const BoardConfig &config)
             strlcat(fields, telemetry_field_name(field), sizeof fields);
         }
     }
-    ESP_LOGI(TAG, "%s: telemetry every %d s (%s), debug %s", what, config.telemetry_interval, fields,
-             debug_level_name(config.debug_level));
+    ESP_LOGI(TAG, "%s: telemetry every %d s (%s), debug %s, Bluetooth %s", what, config.telemetry_interval, fields,
+             debug_level_name(config.debug_level), config.bluetooth_enabled ? "on" : "off");
 }
 
 esp_log_level_t parse_level(const cJSON *level)
@@ -152,6 +153,10 @@ void board_config_load()
         if (nvs_get_u8(handle, "debug", &level) == ESP_OK && level <= ESP_LOG_VERBOSE) {
             config.debug_level = static_cast<esp_log_level_t>(level);
         }
+        uint8_t bluetooth = 1;
+        if (nvs_get_u8(handle, "bluetooth", &bluetooth) == ESP_OK) {
+            config.bluetooth_enabled = bluetooth != 0;
+        }
         nvs_close(handle);
     }
     {
@@ -186,6 +191,9 @@ bool board_config_apply(std::string_view payload)
         config.telemetry_fields = parse_fields(cJSON_GetObjectItemCaseSensitive(telemetry, "fields"));
         const cJSON *debug = cJSON_GetObjectItemCaseSensitive(json, "debug");
         config.debug_level = parse_level(cJSON_GetObjectItemCaseSensitive(debug, "level"));
+        const cJSON *bluetooth = cJSON_GetObjectItemCaseSensitive(json, "bluetooth");
+        const cJSON *enabled = cJSON_GetObjectItemCaseSensitive(bluetooth, "enabled");
+        config.bluetooth_enabled = !cJSON_IsBool(enabled) || cJSON_IsTrue(enabled);  // missing: on
         cJSON_Delete(json);
     }
 

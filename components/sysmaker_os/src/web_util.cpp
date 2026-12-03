@@ -121,6 +121,30 @@ esp_err_t send_page(httpd_req_t *req, std::string_view title, std::string_view b
     return httpd_resp_send(req, page.data(), page.size());
 }
 
+esp_err_t send_json(httpd_req_t *req, const char *status, std::string_view json)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, json.data(), json.size());
+}
+
+esp_err_t send_json(httpd_req_t *req, const char *status, cJSON *json)
+{
+    char *text = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    const esp_err_t err = send_json(req, status, text != nullptr ? std::string_view(text) : std::string_view("{}"));
+    cJSON_free(text);
+    return err;
+}
+
+esp_err_t send_json_error(httpd_req_t *req, const char *status, const char *message)
+{
+    cJSON *json = cJSON_CreateObject();
+    cJSON_AddStringToObject(json, "error", message);
+    return send_json(req, status, json);
+}
+
 esp_err_t redirect(httpd_req_t *req, const char *location)
 {
     httpd_resp_set_status(req, "303 See Other");

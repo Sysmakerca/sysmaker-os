@@ -5,6 +5,7 @@
 //                                  after CONFIG_NET_SETUP_TIMEOUT_MIN idle minutes
 //   joined once, then dropped   -> keeps retrying (router reboot), no setup mode
 //   BOOT held for 5 s           -> forgets the network and restarts into setup
+//   BOOT pressed (under 1 s)    -> opens Bluetooth pairing for 2 minutes (bluetooth.h)
 //
 // It also tells the portal (events.h): wifi.lost {reason} and wifi.back
 // {down_seconds} around a dropped connection, ip_changed {from, to} when the
@@ -35,6 +36,7 @@
 #include "cJSON.h"
 #include "mdns.h"
 
+#include "bluetooth.h"
 #include "sysmaker/events.h"
 #include "factory_wifi.h"
 #include "mqtt_link.h"
@@ -50,6 +52,9 @@ constexpr int kBootTimeoutMs = 45 * 1000;     // overall limit for those tries
 constexpr int kRetryDelayUs = 2 * 1000 * 1000;
 constexpr int kReconnectDelayUs = 5 * 1000 * 1000;
 constexpr int kResetHoldMs = 5000;
+constexpr int kButtonPollMs = 50;
+constexpr int kShortPressMinMs = 100;   // shorter is a bounce
+constexpr int kShortPressMaxMs = 1000;  // from here on it's a hold
 
 constexpr EventBits_t kGotIp = BIT0;
 constexpr EventBits_t kGaveUp = BIT1;
@@ -60,6 +65,7 @@ std::atomic<bool> s_setup_mode{false};
 std::atomic<bool> s_ever_connected{false};
 std::atomic<int> s_attempts{0};
 std::atomic<int> s_last_reason{0};
+std::atomic<bool> s_wifi_saved{false};
 bool s_wifi_started = false;  // only used from net_start's task
 // Only the event loop's task touches these.
 int64_t s_lost_at = 0;   // when the connection dropped; 0 while connected
@@ -227,13 +233,11 @@ void start_setup_mode(const std::string &failure, bool has_saved_network)
     esp_timer_stop(s_retry_timer);
     esp_wifi_disconnect();
 
-    uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
-    char ssid[33];
-    snprintf(ssid, sizeof ssid, "%s-%02X%02X", CONFIG_NET_AP_SSID_PREFIX, mac[4], mac[5]);
+    const std::string name = setup_network_name();
+    const char *ssid = name.c_str();
 
     wifi_config_t ap = {};
-    const size_t ssid_len = strnlen(ssid, sizeof ap.ap.ssid);
+    const size_t ssid_len = std::min(name.size(), sizeof ap.ap.ssid);
     memcpy(ap.ap.ssid, ssid, ssid_len);
     ap.ap.ssid_len = static_cast<uint8_t>(ssid_len);
     ap.ap.max_connection = 4;
@@ -290,13 +294,17 @@ void reset_button_task(void *)
 
     int held_ms = 0;
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(100));
+        vTaskDelay(pdMS_TO_TICKS(kButtonPollMs));
         if (gpio_get_level(pin) != 0) {
+            // Released: a short press opens Bluetooth pairing.
+            if (held_ms >= kShortPressMinMs && held_ms < kShortPressMaxMs) {
+                bluetooth_open_pairing();
+            }
             held_ms = 0;
             continue;
         }
-        held_ms += 100;
-        if (held_ms == 1000) {
+        held_ms += kButtonPollMs;
+        if (held_ms == kShortPressMaxMs) {
             ESP_LOGI(TAG, "keep holding the button to forget Wi-Fi");
         }
         if (held_ms >= kResetHoldMs) {
@@ -311,6 +319,20 @@ void reset_button_task(void *)
 }
 
 }  // namespace
+
+std::string setup_network_name()
+{
+    uint8_t mac[6] = {};
+    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP));
+    char name[33];
+    snprintf(name, sizeof name, "%s-%02X%02X", CONFIG_NET_AP_SSID_PREFIX, mac[4], mac[5]);
+    return name;
+}
+
+bool net_wifi_saved()
+{
+    return s_wifi_saved;
+}
 
 void net_start()
 {
@@ -338,6 +360,7 @@ void net_start()
     wifi_config_t saved = {};
     ESP_ERROR_CHECK(esp_wifi_get_config(WIFI_IF_STA, &saved));
     std::string ssid = ssid_string(saved.sta.ssid, sizeof saved.sta.ssid);
+    s_wifi_saved = !ssid.empty();
     std::string factory_password;
     if (ssid.empty() && factory_wifi_get(ssid, factory_password)) {
         // The factory network, for this boot only: it is never saved as the

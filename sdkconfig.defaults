@@ -34,3 +34,22 @@ CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 # The debug log's "debug" and "verbose" levels need those lines compiled in
 # (the default level stays info).
 CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE=y
+
+# Bluetooth (bluetooth.cpp): NimBLE as a peripheral only (no scanning, no
+# central role), LE Secure Connections only, bonds kept in NVS.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_SM_LEGACY=n
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_MAX_BONDS=8
+CONFIG_BT_NIMBLE_MAX_CCCDS=16
+# Commands run on the host task (the device's command hook, NVS, cJSON).
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
+# Smaller: legacy advertising only (no BLE 5 features), no scanning in the
+# controller, fewer log strings.
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
+CONFIG_BT_CTRL_BLE_SCAN=n
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n

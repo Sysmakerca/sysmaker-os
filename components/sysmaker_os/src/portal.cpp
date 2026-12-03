@@ -1,6 +1,16 @@
 // Setup portal: lists nearby networks, saves the chosen one, restarts to join it
 // (restart_board "setup saved"). The portal hears of it after the next connect
 // (setup.saved, kept in NVS over the restart).
+//
+// Next to the page, a JSON API for the customer's app, which joins the setup
+// network to claim the board and give it the home network:
+//   GET  /api/v1/info      the board's info (device_info.h)
+//   POST /api/v1/claim     {"nonce":"…"} -> {"device_id","nonce","signature"} (claim.h);
+//                          400 for a bad nonce, 409 on a board without credentials
+//   GET  /api/v1/networks  [{"ssid","rssi","secure"}], strongest first, from the
+//                          last scan (?rescan=1 scans again, about 3 s)
+//   POST /api/v1/wifi      {"ssid","password"}: saved as the setup page does, then
+//                          {"ok":true} and a restart; 400 {"error"} when it can't be
 #include "portal.h"
 #include "sysmaker/app.h"
 
@@ -10,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "cJSON.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -19,6 +30,9 @@
 #include "lwip/inet.h"
 
 #include "captive_dns.h"
+#include "claim.h"
+#include "device_identity.h"
+#include "device_info.h"
 #include "sysmaker/events.h"
 #include "factory_wifi.h"
 #include "mqtt_link.h"
@@ -133,24 +147,29 @@ void restart_cb(void *)
     restart_board("setup saved");
 }
 
-esp_err_t save_post(httpd_req_t *req)
+// Restarts shortly, after the answer has gone out.
+void restart_soon()
 {
-    std::string body;
-    if (!read_body(req, body, 512)) {
-        return setup_page(req, "The form couldn't be read. Please try again.");
+    esp_timer_create_args_t args = {};
+    args.callback = restart_cb;
+    args.name = "restart";
+    esp_timer_handle_t timer = nullptr;
+    if (esp_timer_create(&args, &timer) == ESP_OK) {
+        esp_timer_start_once(timer, 1500 * 1000);
     }
-    std::string ssid = form_value(body, "ssid");
-    if (ssid.empty()) {
-        ssid = form_value(body, "other");
-    }
-    const std::string pass = form_value(body, "pass");
+}
 
+// Saves the customer's network as the board's own; the factory network goes
+// away, and the portal hears setup.saved after the next connect. Returns what
+// is wrong, or "" when it's saved.
+std::string save_network(const std::string &ssid, const std::string &pass, const char *event_message)
+{
     wifi_config_t config = {};
     if (ssid.empty() || ssid.size() > sizeof config.sta.ssid) {
-        return setup_page(req, "Pick a network, or type the name of a hidden one (up to 32 characters).");
+        return "Pick a network, or type the name of a hidden one (up to 32 characters).";
     }
     if (!pass.empty() && (pass.size() < 8 || pass.size() > sizeof config.sta.password)) {
-        return setup_page(req, "Wi-Fi passwords are 8 to 64 characters. Leave it empty for an open network.");
+        return "Wi-Fi passwords are 8 to 64 characters. Leave it empty for an open network.";
     }
 
     memcpy(config.sta.ssid, ssid.data(), ssid.size());
@@ -164,10 +183,27 @@ esp_err_t save_post(httpd_req_t *req)
     factory_wifi_erase();
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
     if (err != ESP_OK) {
-        return setup_page(req, std::string("Couldn't save the network: ") + esp_err_to_name(err));
+        return std::string("Couldn't save the network: ") + esp_err_to_name(err);
     }
     ESP_LOGI(TAG, "saved network \"%s\", restarting to join it", ssid.c_str());
-    event_raise_after_restart("setup.saved", "Wi-Fi network saved on the setup page");
+    event_raise_after_restart("setup.saved", event_message);
+    return {};
+}
+
+esp_err_t save_post(httpd_req_t *req)
+{
+    std::string body;
+    if (!read_body(req, body, 512)) {
+        return setup_page(req, "The form couldn't be read. Please try again.");
+    }
+    std::string ssid = form_value(body, "ssid");
+    if (ssid.empty()) {
+        ssid = form_value(body, "other");
+    }
+    const std::string error = save_network(ssid, form_value(body, "pass"), "Wi-Fi network saved on the setup page");
+    if (!error.empty()) {
+        return setup_page(req, error);
+    }
 
     const std::string msg =
         "<p class=\"ok\">Saved. The board is restarting to join <b>" + html_escape(ssid) + "</b>.</p>"
@@ -176,16 +212,102 @@ esp_err_t save_post(httpd_req_t *req)
         "<p class=\"muted\">If the setup network comes back after about a minute, the board couldn't "
         "join. Connect to it again and the page will say why.</p>";
     send_page(req, "Connecting", msg);
-
-    // Restart shortly, after the page has gone out.
-    esp_timer_create_args_t args = {};
-    args.callback = restart_cb;
-    args.name = "restart";
-    esp_timer_handle_t timer = nullptr;
-    if (esp_timer_create(&args, &timer) == ESP_OK) {
-        esp_timer_start_once(timer, 1500 * 1000);
-    }
+    restart_soon();
     return ESP_OK;
+}
+
+// The request's JSON object, or nullptr (after answering 400) when it isn't one.
+cJSON *read_json(httpd_req_t *req)
+{
+    std::string body;
+    cJSON *json = read_body(req, body, 512) ? cJSON_ParseWithLength(body.data(), body.size()) : nullptr;
+    if (!cJSON_IsObject(json)) {
+        cJSON_Delete(json);
+        send_json_error(req, "400 Bad Request", "The body must be a JSON object.");
+        return nullptr;
+    }
+    return json;
+}
+
+esp_err_t api_info_get(httpd_req_t *req)
+{
+    return send_json(req, "200 OK", device_info_json());
+}
+
+esp_err_t api_claim_post(httpd_req_t *req)
+{
+    cJSON *json = read_json(req);
+    if (json == nullptr) {
+        return ESP_OK;
+    }
+    const cJSON *nonce_item = cJSON_GetObjectItemCaseSensitive(json, "nonce");
+    const std::string nonce = cJSON_IsString(nonce_item) ? nonce_item->valuestring : "";
+    cJSON_Delete(json);
+    if (!claim_nonce_valid(nonce)) {
+        return send_json_error(req, "400 Bad Request", "nonce must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
+    }
+    if (!identity().has_mqtt_credentials()) {
+        return send_json_error(req, "409 Conflict", "This board has no credentials to sign with (not provisioned).");
+    }
+    const std::string signature = claim_signature(nonce);
+    if (signature.empty()) {
+        return send_json_error(req, "500 Internal Server Error", "The board couldn't sign the claim.");
+    }
+    cJSON *answer = cJSON_CreateObject();
+    cJSON_AddStringToObject(answer, "device_id", identity().device_id.c_str());
+    cJSON_AddStringToObject(answer, "nonce", nonce.c_str());
+    cJSON_AddStringToObject(answer, "signature", signature.c_str());
+    return send_json(req, "200 OK", answer);
+}
+
+esp_err_t api_networks_get(httpd_req_t *req)
+{
+    char query[32] = "";
+    char rescan[8] = "";
+    if (httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK &&
+        httpd_query_key_value(query, "rescan", rescan, sizeof rescan) == ESP_OK && strcmp(rescan, "1") == 0) {
+        scan_networks();
+    }
+    cJSON *list = cJSON_CreateArray();
+    for (const Network &n : s_networks) {
+        cJSON *network = cJSON_CreateObject();
+        cJSON_AddStringToObject(network, "ssid", n.ssid.c_str());
+        cJSON_AddNumberToObject(network, "rssi", n.rssi);
+        cJSON_AddBoolToObject(network, "secure", !n.open);
+        cJSON_AddItemToArray(list, network);
+    }
+    return send_json(req, "200 OK", list);
+}
+
+esp_err_t api_wifi_post(httpd_req_t *req)
+{
+    cJSON *json = read_json(req);
+    if (json == nullptr) {
+        return ESP_OK;
+    }
+    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(json, "ssid");
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(json, "password");
+    const std::string error = save_network(cJSON_IsString(ssid) ? ssid->valuestring : "",
+                                           cJSON_IsString(password) ? password->valuestring : "",
+                                           "Wi-Fi network saved by the app on the setup network");
+    cJSON_Delete(json);
+    if (!error.empty()) {
+        return send_json_error(req, "400 Bad Request", error.c_str());
+    }
+    cJSON *answer = cJSON_CreateObject();
+    cJSON_AddTrueToObject(answer, "ok");
+    send_json(req, "200 OK", answer);
+    restart_soon();
+    return ESP_OK;
+}
+
+void add_handler(httpd_handle_t server, const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *))
+{
+    httpd_uri_t entry = {};
+    entry.uri = uri;
+    entry.method = method;
+    entry.handler = handler;
+    httpd_register_uri_handler(server, &entry);
 }
 
 // Phones check for a captive portal by fetching a known page, e.g.
@@ -242,28 +364,19 @@ void portal_start(const std::string &failure)
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_open_sockets = 10;
+    config.max_uri_handlers = 12;
     config.lru_purge_enable = true;
-    config.stack_size = 6144;
+    config.stack_size = 8192;  // the claim's ECDSA signature
     httpd_handle_t server = nullptr;
     ESP_ERROR_CHECK(httpd_start(&server, &config));
 
-    httpd_uri_t root = {};
-    root.uri = "/";
-    root.method = HTTP_GET;
-    root.handler = root_get;
-    httpd_register_uri_handler(server, &root);
-
-    httpd_uri_t rescan = {};
-    rescan.uri = "/rescan";
-    rescan.method = HTTP_GET;
-    rescan.handler = rescan_get;
-    httpd_register_uri_handler(server, &rescan);
-
-    httpd_uri_t save = {};
-    save.uri = "/save";
-    save.method = HTTP_POST;
-    save.handler = save_post;
-    httpd_register_uri_handler(server, &save);
+    add_handler(server, "/", HTTP_GET, root_get);
+    add_handler(server, "/rescan", HTTP_GET, rescan_get);
+    add_handler(server, "/save", HTTP_POST, save_post);
+    add_handler(server, "/api/v1/info", HTTP_GET, api_info_get);
+    add_handler(server, "/api/v1/claim", HTTP_POST, api_claim_post);
+    add_handler(server, "/api/v1/networks", HTTP_GET, api_networks_get);
+    add_handler(server, "/api/v1/wifi", HTTP_POST, api_wifi_post);
 
     httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, not_found);
     ESP_LOGI(TAG, "setup page ready at %s", s_portal_url);

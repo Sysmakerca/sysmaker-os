@@ -2,26 +2,34 @@
 // under sysmaker/<product>/<device ID>/:
 //   events     QoS 1: everything the board reports, {"type","ts","message","data"}
 //              (sysmaker/events.h). "online" on every connect (firmware, os,
-//              hardware, ip, reset, uptime, the device's status hook,
-//              telemetry_fields); "boot.<reason>" on the first connect after
-//              each boot; Wi-Fi, IP and memory changes; "offline.restart"
+//              hardware, ip, reset, uptime, bluetooth {enabled, paired}, the
+//              device's status hook, telemetry_fields); "boot.<reason>" on the
+//              first connect after each boot; Wi-Fi, IP and memory changes;
+//              bluetooth.paired / bluetooth.forgotten; "offline.restart"
 //              before a deliberate restart (restart_board). The last will is
 //              {"type":"offline"}. Events raised while offline wait in the
 //              client's outbox.
+//   state      QoS 1, retained: the device's state (device_info.h), right
+//              after every online event and whenever the device calls
+//              sysmaker::state_changed().
 //   telemetry  QoS 0, only from its timer: the configured fields of uptime,
 //              rssi, heap, heap_min, psram, temperature and the device's own.
 //   debug      QoS 0: log lines, when the portal turns them on (debug_log.h).
 //   crash      QoS 1: the last crash's core-dump summary (crash_report.h),
 //              once; the dump is erased when the broker acknowledges it.
 //   ota        firmware update progress: downloading, restarting, failed.
-//   cmd/config (retained) telemetry interval and fields, debug level
-//              (board_config.h), applied at once and kept for the next boot.
+// Every cmd/<name> goes to command_run (commands.h), the path Bluetooth
+// commands take too:
+//   cmd/config (retained) telemetry interval and fields, debug level,
+//              Bluetooth on or off (board_config.h), applied at once and kept
+//              for the next boot.
 //   cmd/restart, cmd/identify (the device's identify hook), cmd/firmware
 //              (the release to install, retained; empty when there is none:
 //              the board installs firmware only when the platform says so),
 //              and any other cmd/<name> goes to the device's command hook
 //              (e.g. the house number's retained cmd/display).
 //   cmd/crash  a deliberate crash, for testing crash reports.
+//   cmd/bluetooth_forget  forgets every paired phone (bluetooth.h).
 // The broker only lets this board use its own topics (deploy/vps/mosquitto/acl
 // in the platform), and knows it by the device ID in its certificate.
 //
@@ -52,10 +60,13 @@
 #include "freertos/task.h"
 #include "mqtt_client.h"
 
+#include "bluetooth.h"
 #include "board_config.h"
+#include "commands.h"
 #include "crash_report.h"
 #include "sysmaker/debug_log.h"
 #include "device_identity.h"
+#include "device_info.h"
 #include "sysmaker/events.h"
 #include "ota.h"
 
@@ -80,6 +91,7 @@ std::atomic<State> s_state{State::NotStarted};
 std::atomic<int> s_last_error{0};
 esp_mqtt_client_handle_t s_client = nullptr;
 std::string s_events_topic;  // "sysmaker/HNUM/HNUM-000001-5/events"
+std::string s_state_topic;
 std::string s_telemetry_topic;
 std::string s_debug_topic;
 std::string s_crash_topic;
@@ -92,6 +104,7 @@ temperature_sensor_handle_t s_temperature = nullptr;
 // For the mqtt_link task, from other tasks (followed by events_wake()).
 std::atomic<bool> s_connected{false};     // just connected: send online & co.
 std::atomic<bool> s_reschedule{false};    // new settings: restart the telemetry timer
+std::atomic<bool> s_state_dirty{false};   // the device's state changed: publish it
 std::atomic<bool> s_crash_acked{false};   // the broker has the crash report
 std::atomic<int> s_crash_msg_id{-1};
 
@@ -149,9 +162,9 @@ const char *boot_event_type()
 }
 
 // Into the client's outbox: sent now when online, or once the board is back.
-int enqueue(const std::string &topic, const char *text, int qos)
+int enqueue(const std::string &topic, const char *text, int qos, bool retain = false)
 {
-    const int id = esp_mqtt_client_enqueue(s_client, topic.c_str(), text, 0, qos, 0, true);
+    const int id = esp_mqtt_client_enqueue(s_client, topic.c_str(), text, 0, qos, retain ? 1 : 0, true);
     if (id < 0) {
         ESP_LOGW(TAG, "couldn't queue a message (%d), dropped it", id);
     }
@@ -198,6 +211,9 @@ cJSON *online_data()
     cJSON_AddStringToObject(data, "ip", ip_text().c_str());
     cJSON_AddStringToObject(data, "reset", reset_reason_text());
     cJSON_AddNumberToObject(data, "uptime", uptime_seconds());
+    cJSON *bluetooth = cJSON_AddObjectToObject(data, "bluetooth");
+    cJSON_AddBoolToObject(bluetooth, "enabled", bluetooth_enabled());
+    cJSON_AddNumberToObject(bluetooth, "paired", bluetooth_paired());
     if (sysmaker::app().status != nullptr) {
         sysmaker::app().status(data);
     }
@@ -210,12 +226,26 @@ cJSON *online_data()
     return data;
 }
 
-// After every connect: online; after the first one in this boot also the boot
-// reason, the events kept over the restart, and the crash report.
+// The device's state on .../state, retained, when connected; after a connect
+// on_connected sends it anyway.
+void publish_state()
+{
+    s_state_dirty = false;
+    if (s_state != State::Connected) {
+        return;
+    }
+    enqueue(s_state_topic, device_state_json().c_str(), 1, true);
+}
+
+// After every connect: online and the device's state; after the first one in
+// this boot also the boot reason, the events kept over the restart, and the
+// crash report.
 void on_connected()
 {
     static bool first = true;
     event_raise("online", nullptr, online_data());
+    send_events();  // older events, then online, then the state
+    publish_state();
     if (first) {
         first = false;
         cJSON *data = cJSON_CreateObject();
@@ -373,6 +403,9 @@ void link_task(void *)
         if (s_connected.exchange(false)) {
             on_connected();
         }
+        if (s_state_dirty) {
+            publish_state();
+        }
         if (s_reschedule.exchange(false)) {
             next_telemetry = esp_timer_get_time() + telemetry_interval_us();
         }
@@ -453,9 +486,11 @@ void report_ota(const OtaRequest &request, const char *state, int progress, cons
     }
 }
 
+}  // namespace
+
 // {"update":12,"version":"0.5.1","url":"https://…","size":1196208,"sha256":"…"};
 // empty when the platform has nothing for this board.
-void apply_firmware(std::string_view payload)
+void mqtt_link_firmware(std::string_view payload)
 {
     if (payload.empty()) {
         return;
@@ -489,35 +524,19 @@ void apply_firmware(std::string_view payload)
     }
 }
 
-void handle_command(std::string_view command, std::string_view payload, bool retained)
+void mqtt_link_settings_changed()
 {
-    ESP_LOGI(TAG, "command: %.*s", static_cast<int>(command.size()), command.data());
-    if (command == "restart") {
-        restart_board("restart command");
-    } else if (command == "firmware") {
-        apply_firmware(payload);
-    } else if (command == "identify") {
-        if (sysmaker::app().identify != nullptr) {
-            sysmaker::app().identify();
-        } else {
-            ESP_LOGW(TAG, "this device has no way to identify itself");
-        }
-    } else if (command == "config") {
-        if (board_config_apply(payload)) {
-            s_reschedule = true;
-            events_wake();
-        }
-    } else if (command == "crash") {
-        // Never from a retained message: that would crash on every connect.
-        if (retained) {
-            ESP_LOGW(TAG, "ignoring a retained test crash");
-        } else {
-            crash_report_test_fault();
-        }
-    } else if (sysmaker::app().command == nullptr || !sysmaker::app().command(command, payload, retained)) {
-        ESP_LOGW(TAG, "unknown command");
-    }
+    s_reschedule = true;
+    events_wake();
 }
+
+void mqtt_link_state_changed()
+{
+    s_state_dirty = true;
+    events_wake();
+}
+
+namespace {
 
 void on_event(void *, esp_event_base_t, int32_t id, void *data)
 {
@@ -561,8 +580,8 @@ void on_event(void *, esp_event_base_t, int32_t id, void *data)
         }
         const std::string_view topic(event->topic, event->topic_len);
         if (topic.starts_with(s_command_prefix)) {
-            handle_command(topic.substr(s_command_prefix.size()), std::string_view(event->data, event->data_len),
-                           event->retain);
+            command_run(CommandSource::Portal, topic.substr(s_command_prefix.size()),
+                        std::string_view(event->data, event->data_len), event->retain);
         }
         break;
     }
@@ -596,6 +615,7 @@ void mqtt_link_start()
 
     const std::string base = "sysmaker/" + device.product + "/" + device.device_id + "/";
     s_events_topic = base + "events";
+    s_state_topic = base + "state";
     s_telemetry_topic = base + "telemetry";
     s_debug_topic = base + "debug";
     s_crash_topic = base + "crash";

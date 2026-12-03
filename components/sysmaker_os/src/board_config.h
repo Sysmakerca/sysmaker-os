@@ -7,7 +7,8 @@
 #include "sdkconfig.h"
 
 // What the portal sets for this board (retained cmd/config):
-//   {"telemetry":{"interval":60,"fields":["rssi","heap"]},"debug":{"level":"warn"}}
+//   {"telemetry":{"interval":60,"fields":["rssi","heap"]},"debug":{"level":"warn"},
+//    "bluetooth":{"enabled":true}}
 // Kept in the "board_config" NVS namespace, so it applies from boot.
 
 // The telemetry fields the board can send: the OS's, in this order, then the
@@ -30,6 +31,7 @@ struct BoardConfig {
     int telemetry_interval = CONFIG_NET_TELEMETRY_SECONDS;  // seconds, 10-3600
     uint32_t telemetry_fields = 0xFFFFFFFF;                 // a bit per field (all_telemetry_fields())
     esp_log_level_t debug_level = ESP_LOG_NONE;              // lines at or above go on .../debug; NONE is off
+    bool bluetooth_enabled = true;                           // off: no advertising, no connections
 };
 
 // Reads the saved configuration and applies its debug level. Call once at
@@ -40,7 +42,8 @@ BoardConfig board_config_get();
 
 // Applies and saves a cmd/config payload. A missing part (or an empty payload)
 // means the default: telemetry every CONFIG_NET_TELEMETRY_SECONDS with every
-// field, debug off. Returns false, changing nothing, when it isn't JSON.
+// field, debug off, Bluetooth on. Returns false, changing nothing, when it
+// isn't JSON. The caller tells mqtt_link and bluetooth (commands.cpp).
 bool board_config_apply(std::string_view payload);
 
 // "off", "error", "warn", "info", "debug", "verbose".

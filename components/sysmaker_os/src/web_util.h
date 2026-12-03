@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "cJSON.h"
 #include "esp_http_server.h"
 
 // Escapes text for HTML. Network names can contain any characters.
@@ -22,3 +23,12 @@ esp_err_t send_page(httpd_req_t *req, std::string_view title, std::string_view b
 
 // 303 redirect, so a browser that posted a form ends on a plain GET.
 esp_err_t redirect(httpd_req_t *req, const char *location);
+
+// Sends JSON text with an HTTP status line such as "200 OK" or "400 Bad Request".
+esp_err_t send_json(httpd_req_t *req, const char *status, std::string_view json);
+
+// Sends `json` (taken over and freed) the same way.
+esp_err_t send_json(httpd_req_t *req, const char *status, cJSON *json);
+
+// {"error":"<message>"} with that status.
+esp_err_t send_json_error(httpd_req_t *req, const char *status, const char *message);

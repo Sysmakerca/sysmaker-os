@@ -4,13 +4,15 @@
 // device. It loads the board's identity (factory data from tools/provision.sh),
 // joins Wi-Fi (or opens the setup network and page), talks to the SysMaker
 // portal over MQTT (events, telemetry, debug log, crash reports, settings,
-// commands), installs the firmware the portal sends, and serves the board's
+// commands, the device's state), lets paired phones control the board over
+// Bluetooth, installs the firmware the portal sends, and serves the board's
 // status page.
 //
 // A device's firmware fills an App with its hooks and calls sysmaker::start()
 // from app_main. Every hook is optional. To tell the portal something, it uses
 // event_raise() (sysmaker/events.h); for its own debug readings,
-// debug_report() (sysmaker/debug_log.h).
+// debug_report() (sysmaker/debug_log.h); when its state changes,
+// state_changed() (below).
 
 #include <string>
 #include <string_view>
@@ -31,21 +33,27 @@ struct App {
     const char *name = "SysMaker device";
 
     // Runs once, after NVS, the board's identity and its saved settings are
-    // loaded and before the network starts: start the device's own drivers
-    // and tasks here.
+    // loaded and before Bluetooth and the network start: start the device's
+    // own drivers and tasks here.
     void (*start)() = nullptr;
 
-    // A portal command the OS doesn't handle itself (sysmaker/<code>/<id>/cmd/<name>),
-    // e.g. "display". `retained` is the broker's kept copy, which arrives on
-    // every connect (a wanted state, not a one-off). Returns whether the
-    // device knows the command. Runs on the MQTT client's task: be quick.
+    // A command the OS doesn't handle itself, e.g. "display": from the portal
+    // (sysmaker/<code>/<id>/cmd/<name>) or from a paired phone over Bluetooth;
+    // both come through the same path, and the payload is the same JSON text.
+    // `retained` is the broker's kept copy, which arrives on every connect (a
+    // wanted state, not a one-off); always false from Bluetooth. Returns whether
+    // the device knows the command. Runs on the MQTT client's task or the
+    // Bluetooth host's: be quick.
     bool (*command)(std::string_view name, std::string_view payload, bool retained) = nullptr;
 
-    // cmd/identify: make the board easy to find (flash its LEDs, beep, ...).
+    // identify, from the portal or a phone, and when a short BOOT press opens
+    // Bluetooth pairing: make the board easy to find (flash its LEDs, beep, ...).
     void (*identify)() = nullptr;
 
-    // Adds the device's own state to every "online" event's data, e.g.
-    // "display": {...}. The portal keeps it with the board's report.
+    // Adds the device's own state to a JSON object, e.g. "display": {...}: in
+    // every "online" event's data, and on its own as the device's state (the
+    // retained .../state topic and the Bluetooth state characteristic, see
+    // state_changed()).
     void (*status)(cJSON *data) = nullptr;
 
     // The device's own telemetry fields, ending with nullptr, e.g.
@@ -68,7 +76,14 @@ void start(const App &app);
 // The device's hooks (an empty App before start()).
 const App &app();
 
-// The SysMaker OS version, e.g. "1.0.0".
+// The SysMaker OS version, e.g. "1.1.0".
 const char *version();
+
+// Call when what the status hook reports has changed. The OS then publishes
+// the status hook's JSON object, plus "ts", on the retained topic
+// sysmaker/<code>/<id>/state (QoS 1; also after every connect, right after the
+// online event), and notifies the phones connected over Bluetooth. Safe from
+// any task; it never waits on the network.
+void state_changed();
 
 }  // namespace sysmaker
