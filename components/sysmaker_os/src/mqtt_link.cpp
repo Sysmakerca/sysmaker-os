@@ -9,6 +9,9 @@
 //              before a deliberate restart (restart_board). The last will is
 //              {"type":"offline"}. Events raised while offline wait in the
 //              client's outbox.
+//   manifest   QoS 1, retained: what the running firmware does,
+//              {"firmware","os","manifest"} (the device's App::manifest, or
+//              null), on every connect, before the online event.
 //   state      QoS 1, retained: the device's state (device_info.h), right
 //              after every online event and whenever the device calls
 //              sysmaker::state_changed().
@@ -79,6 +82,7 @@ constexpr const char *TAG = "mqtt";
 constexpr const char *kLastWill = "{\"type\":\"offline\"}";
 constexpr int64_t kCheckEveryUs = 60LL * 1000 * 1000;
 constexpr uint64_t kOutboxLimit = 32 * 1024;  // queued events while offline; more are dropped
+constexpr int kMaxCommandBytes = 3584;        // the largest command payload; the portal sends no larger
 constexpr TickType_t kRestartAckWait = pdMS_TO_TICKS(5000);
 constexpr TickType_t kDisconnectWait = pdMS_TO_TICKS(2000);
 
@@ -92,6 +96,7 @@ std::atomic<int> s_last_error{0};
 esp_mqtt_client_handle_t s_client = nullptr;
 std::string s_events_topic;  // "sysmaker/HNUM/HNUM-000001-5/events"
 std::string s_state_topic;
+std::string s_manifest_topic;
 std::string s_telemetry_topic;
 std::string s_debug_topic;
 std::string s_crash_topic;
@@ -237,12 +242,35 @@ void publish_state()
     enqueue(s_state_topic, device_state_json().c_str(), 1, true);
 }
 
-// After every connect: online and the device's state; after the first one in
-// this boot also the boot reason, the events kept over the restart, and the
-// crash report.
+// What the running firmware does on .../manifest, retained, for the portal:
+// {"firmware":"0.8.0","os":"1.2.0","manifest":{...}}, or "manifest":null when
+// the device has none (App::manifest).
+void publish_manifest()
+{
+    cJSON *message = cJSON_CreateObject();
+    cJSON_AddStringToObject(message, "firmware", esp_app_get_description()->version);
+    cJSON_AddStringToObject(message, "os", sysmaker::version());
+    const char *manifest = sysmaker::app().manifest;
+    if (manifest != nullptr && manifest[0] != '\0') {
+        cJSON_AddRawToObject(message, "manifest", manifest);  // checked when it was built in
+    } else {
+        cJSON_AddNullToObject(message, "manifest");
+    }
+    char *text = cJSON_PrintUnformatted(message);
+    cJSON_Delete(message);
+    if (text != nullptr) {
+        enqueue(s_manifest_topic, text, 1, true);
+        cJSON_free(text);
+    }
+}
+
+// After every connect: the manifest, online and the device's state (the
+// portal reads the state by the manifest); after the first one in this boot
+// also the boot reason, the events kept over the restart, and the crash report.
 void on_connected()
 {
     static bool first = true;
+    publish_manifest();
     event_raise("online", nullptr, online_data());
     send_events();  // older events, then online, then the state
     publish_state();
@@ -616,6 +644,7 @@ void mqtt_link_start()
     const std::string base = "sysmaker/" + device.product + "/" + device.device_id + "/";
     s_events_topic = base + "events";
     s_state_topic = base + "state";
+    s_manifest_topic = base + "manifest";
     s_telemetry_topic = base + "telemetry";
     s_debug_topic = base + "debug";
     s_crash_topic = base + "crash";
@@ -639,6 +668,10 @@ void mqtt_link_start()
     config.network.reconnect_timeout_ms = 10000;
     config.task.stack_size = 6144;
     config.outbox.limit = kOutboxLimit;
+    // A command arrives whole or not at all (MQTT_EVENT_DATA): room for one of
+    // up to kMaxCommandBytes, with its topic. Larger outgoing messages (the
+    // manifest) are sent in parts anyway.
+    config.buffer.size = kMaxCommandBytes + 512;
 
     s_client = esp_mqtt_client_init(&config);
     if (s_client == nullptr || s_restart_bits == nullptr) {

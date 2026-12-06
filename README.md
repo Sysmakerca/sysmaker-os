@@ -26,6 +26,7 @@ publishes a firmware release; the portal then rolls it out like any other.
 | Path | What |
 | --- | --- |
 | `components/sysmaker_os/` | The ESP-IDF component: `include/sysmaker/` is what a device uses (`app.h`, `events.h`, `debug_log.h`), `src/` the rest |
+| `components/sysmaker_os/project_include.cmake` | `sysmaker_manifest(file)` for a device's `main/CMakeLists.txt`; `manifest.py` checks and minifies the file |
 | `partitions.csv` | 4 MB: NVS, two OTA app slots, factory data, core dump |
 | `sdkconfig.defaults` | The OS baseline (rollback, core dump, MQTT outbox, log levels, Bluetooth, ...) |
 | `tools/provision.sh` | Factory programming: an ID from the portal, firmware, factory data, optional factory Wi-Fi |
@@ -39,6 +40,7 @@ publishes a firmware release; the portal then rolls it out like any other.
 my-device/
   sysmaker-os/          this repository, as a submodule at a tag (vX.Y.Z)
   main/                 the device: main.cpp fills a sysmaker::App and calls sysmaker::start()
+  main/manifest.json    what it does, for the portal and the app (below)
   CMakeLists.txt        adds sysmaker-os/components and both sdkconfig.defaults
   sdkconfig.defaults    the board: PSRAM, names (CONFIG_NET_HOSTNAME, ...), GPIOs
   sysmaker.conf         product code, firmware site path, project name (for the tools)
@@ -51,7 +53,7 @@ To start one: copy `examples/blank` into a new repository, then
 
 ```sh
 git submodule add ../ESP32S3-Sysmaker-OS.git sysmaker-os   # relative to the device repo's URL
-git -C sysmaker-os checkout v1.1.0
+git -C sysmaker-os checkout v1.2.0
 ```
 
 In `CMakeLists.txt` use `sysmaker-os/components` and
@@ -84,7 +86,8 @@ Every hook is optional:
   the board's state (below);
 - `telemetry_fields` + `telemetry(t, wanted)`: its own telemetry fields, offered
   to the portal next to the OS's;
-- `page(rows)`: rows on the status page.
+- `page(rows)`: rows on the status page;
+- `manifest`: the device's manifest (below), sent to the portal on every connect.
 
 When what `status` reports changes, the device calls `sysmaker::state_changed()`:
 the OS publishes the status JSON plus `"ts"` on the retained `state` topic and
@@ -97,6 +100,52 @@ admin to name and rate. For readings in the debug log, `debug_report(...)`
 (`sysmaker/debug_log.h`). `restart_board(reason)` is the only way to restart on
 purpose (it tells the portal first).
 
+### The manifest
+
+`main/manifest.json` tells the portal what the device does: its commands and
+their fields (with types, ranges and defaults), the state keys its `status`
+hook reports, its telemetry fields, and the controls the SysMaker app shows.
+The portal builds its forms, checks every command against it, and keeps
+nothing about a product that the manifest doesn't say. In short:
+
+```json
+{"manifest": 1,
+ "commands": {"beep": {"label": "Beep", "audience": "customer",
+                       "fields": {"times": {"type": "integer", "label": "Times", "min": 1, "max": 5, "default": 1}}}},
+ "telemetry": {"lux": {"label": "Light", "unit": "lx", "type": "integer"}},
+ "app": [{"control": "button", "command": "beep", "label": "Beep"}]}
+```
+
+- A command is for `maker` (the console and the API, the default) or
+  `customer` (the SysMaker app too). A `retained` one is the wanted state: the
+  broker keeps the last one and hands it over on every connect, and the portal
+  fills what a change leaves out from the board's state and its defaults.
+- Field types: `boolean`; `integer` and `number` (`min`, `max`, `step`); `enum`
+  (`options`: `[{"value","label"}]`); `string` (`max_length`); `color`
+  (`#rrggbb`); `list` of integers (`min`, `max`, `max_items`); `json` (maker
+  commands only, `max_bytes`).
+- `state`: each key the board reports, `{"command": "<name>"}` when it is
+  that command's fields as applied, else with its own `fields`.
+- Names are lowercase, digits and `_`, up to 30; the OS's own commands
+  (`restart`, `identify`, `crash`, `bluetooth_forget`, `firmware`, `config`)
+  and telemetry can't be declared again.
+
+The full rules are the platform's `app/Manifests/ManifestSchema.php`; an
+invalid manifest is kept, its problems show on the device's page, and the
+board gets only the OS's commands until a firmware sends a valid one.
+`sysmaker_manifest(manifest.json)` in `main/CMakeLists.txt` checks that it is
+a v1 JSON object of at most 16 KB, minifies it and builds it in; `main.cpp`
+hands it to the OS:
+
+```cpp
+extern const char kManifest[] asm("_binary_sysmaker_manifest_json_start");
+// ...
+app.manifest = kManifest;
+```
+
+A device without one (`app.manifest` unset) sends `null`, and the portal uses
+its product's manifest, if it has one.
+
 ## The MQTT contract
 
 Topics under `sysmaker/<product code>/<device ID>/`: `events`, `state`
@@ -104,7 +153,14 @@ Topics under `sysmaker/<product code>/<device ID>/`: `events`, `state`
 `cmd/firmware`, `cmd/restart`, `cmd/identify`, `cmd/crash`,
 `cmd/bluetooth_forget` and the device's own `cmd/*` from the portal. The full
 description is in the SysMaker platform repository, `docs/architecture.md`
-("MQTT"). What 1.1.0 adds:
+("MQTT"). What 1.2.0 adds:
+
+- `manifest`, QoS 1, retained, on every connect before the online event:
+  `{"firmware":"0.8.0","os":"1.2.0","manifest":{…}}` (`null` without one).
+- A command's payload may be up to 3584 bytes of JSON (the MQTT buffer is
+  4 KB); the portal refuses larger ones.
+
+What 1.1.0 added:
 
 - `state`, QoS 1, retained: the status hook's JSON object plus `"ts"`, e.g.
   `{"display":{"power":true,"brightness":32,"pattern":"auto"},"ts":1764720000}`.

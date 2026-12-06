@@ -11,12 +11,18 @@
 //       return name == "beep" && (beep(), true);
 //   };
 //
-// and tells the portal what happened with event_raise("light.night", "It got dark").
+// declares them in main/manifest.json (the "beep" command, the "lux"
+// telemetry field), and tells the portal what happened with
+// event_raise("light.night", "It got dark").
 #include "sysmaker/app.h"
+
+// main/manifest.json, checked and built in by sysmaker_manifest() (main/CMakeLists.txt).
+extern const char kManifest[] asm("_binary_sysmaker_manifest_json_start");
 
 extern "C" void app_main(void)
 {
     static sysmaker::App app;
     app.name = "SysMaker blank";
+    app.manifest = kManifest;
     sysmaker::start(app);
 }

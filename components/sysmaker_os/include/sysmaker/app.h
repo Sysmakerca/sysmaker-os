@@ -67,6 +67,17 @@ struct App {
 
     // Rows the device adds to the board's status page.
     void (*page)(std::vector<PageRow> &rows) = nullptr;
+
+    // What the device does, as JSON text: its commands and their fields, the
+    // state it reports, its telemetry fields and the SysMaker app's controls
+    // (README.md, "The manifest"). sysmaker_manifest(manifest.json) in
+    // main/CMakeLists.txt checks and embeds main/manifest.json:
+    //   extern const char kManifest[] asm("_binary_sysmaker_manifest_json_start");
+    //   app.manifest = kManifest;
+    // The OS sends it to the portal on every connect, so the portal, its
+    // console and the app offer what the running firmware does. nullptr: the
+    // device says nothing (the portal may know its product's).
+    const char *manifest = nullptr;
 };
 
 // Starts SysMaker OS with the device's hooks. Call once, from app_main; it
