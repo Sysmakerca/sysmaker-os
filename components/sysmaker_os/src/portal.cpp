@@ -11,6 +11,8 @@
 //                          last scan (?rescan=1 scans again, about 3 s)
 //   POST /api/v1/wifi      {"ssid","password"}: saved as the setup page does, then
 //                          {"ok":true} and a restart; 400 {"error"} when it can't be
+//
+// The same four, over Bluetooth, are portal_setup_request (portal.h).
 #include "portal.h"
 #include "sysmaker/app.h"
 
@@ -53,6 +55,7 @@ struct Network {
 std::vector<Network> s_networks;
 std::string s_failure;
 char s_portal_url[32];  // "http://4.3.2.1/"
+httpd_handle_t s_server = nullptr;  // set once, then only read
 
 void scan_networks()
 {
@@ -147,15 +150,16 @@ void restart_cb(void *)
     restart_board("setup saved");
 }
 
-// Restarts shortly, after the answer has gone out.
-void restart_soon()
+// Restarts shortly, after the answer has gone out (over Bluetooth, the phone
+// still has to read it).
+void restart_soon(int delay_ms = 1500)
 {
     esp_timer_create_args_t args = {};
     args.callback = restart_cb;
     args.name = "restart";
     esp_timer_handle_t timer = nullptr;
     if (esp_timer_create(&args, &timer) == ESP_OK) {
-        esp_timer_start_once(timer, 1500 * 1000);
+        esp_timer_start_once(timer, delay_ms * 1000LL);
     }
 }
 
@@ -301,6 +305,146 @@ esp_err_t api_wifi_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+// --- Setup over Bluetooth ------------------------------------------------------
+
+std::string print(cJSON *json)
+{
+    char *text = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    std::string out = text != nullptr ? text : "{}";
+    cJSON_free(text);
+    return out;
+}
+
+// {"error":"<message>","code":"<code>"}: the HTTP API's status, as a word.
+std::string setup_error(const char *code, const char *message)
+{
+    cJSON *answer = cJSON_CreateObject();
+    cJSON_AddStringToObject(answer, "error", message);
+    cJSON_AddStringToObject(answer, "code", code);
+    return print(answer);
+}
+
+// /api/v1/info, and that the board is in setup mode, with why its saved
+// network didn't work (null when none was saved).
+std::string setup_info()
+{
+    cJSON *info = cJSON_Parse(device_info_json().c_str());
+    if (!cJSON_IsObject(info)) {
+        cJSON_Delete(info);
+        info = cJSON_CreateObject();
+    }
+    cJSON_AddTrueToObject(info, "setup");
+    if (s_failure.empty()) {
+        cJSON_AddNullToObject(info, "failure");
+    } else {
+        cJSON_AddStringToObject(info, "failure", s_failure.c_str());
+    }
+    return print(info);
+}
+
+std::string setup_claim(const cJSON *request)
+{
+    const cJSON *nonce_item = cJSON_GetObjectItemCaseSensitive(request, "nonce");
+    const std::string nonce = cJSON_IsString(nonce_item) ? nonce_item->valuestring : "";
+    if (!claim_nonce_valid(nonce)) {
+        return setup_error("invalid", "nonce must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
+    }
+    if (!identity().has_mqtt_credentials()) {
+        return setup_error("unprovisioned", "This board has no credentials to sign with (not provisioned).");
+    }
+    const std::string signature = claim_signature(nonce);
+    if (signature.empty()) {
+        return setup_error("failed", "The board couldn't sign the claim.");
+    }
+    cJSON *answer = cJSON_CreateObject();
+    cJSON_AddStringToObject(answer, "device_id", identity().device_id.c_str());
+    cJSON_AddStringToObject(answer, "nonce", nonce.c_str());
+    cJSON_AddStringToObject(answer, "signature", signature.c_str());
+    return print(answer);
+}
+
+// A page of the networks, from `from` on, as many as fit one answer:
+// {"networks":[…],"next":<where the next page starts, or null>}.
+std::string setup_networks(const cJSON *request)
+{
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(request, "rescan"))) {
+        scan_networks();
+    }
+    const cJSON *from_item = cJSON_GetObjectItemCaseSensitive(request, "from");
+    const size_t from = cJSON_IsNumber(from_item) && from_item->valuedouble > 0 ? static_cast<size_t>(from_item->valuedouble) : 0;
+    // {"networks":[],"next":null} and a comma per network: room to spare.
+    constexpr size_t kFrame = 40;
+    std::string items;
+    size_t next = from;
+    for (; next < s_networks.size(); next++) {
+        const Network &n = s_networks[next];
+        cJSON *network = cJSON_CreateObject();
+        cJSON_AddStringToObject(network, "ssid", n.ssid.c_str());
+        cJSON_AddNumberToObject(network, "rssi", n.rssi);
+        cJSON_AddBoolToObject(network, "secure", !n.open);
+        const std::string item = print(network);
+        if (!items.empty() && items.size() + item.size() + kFrame > kSetupAnswerMax) {
+            break;
+        }
+        items += (items.empty() ? "" : ",") + item;
+    }
+    const std::string rest = next < s_networks.size() ? std::to_string(next) : "null";
+    return "{\"networks\":[" + items + "],\"next\":" + rest + "}";
+}
+
+std::string setup_wifi(const cJSON *request)
+{
+    const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(request, "ssid");
+    const cJSON *password = cJSON_GetObjectItemCaseSensitive(request, "password");
+    const std::string error = save_network(cJSON_IsString(ssid) ? ssid->valuestring : "",
+                                           cJSON_IsString(password) ? password->valuestring : "",
+                                           "Wi-Fi network saved by the app over Bluetooth");
+    if (!error.empty()) {
+        return setup_error("invalid", error.c_str());
+    }
+    restart_soon(3000);
+    return R"({"ok":true})";
+}
+
+std::string setup_answer(const std::string &text)
+{
+    cJSON *request = cJSON_ParseWithLength(text.data(), text.size());
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
+    std::string answer;
+    if (!cJSON_IsObject(request) || !cJSON_IsString(op)) {
+        answer = setup_error("invalid", R"(A request is {"op":"info"|"claim"|"networks"|"wifi", …}.)");
+    } else if (strcmp(op->valuestring, "info") == 0) {
+        answer = setup_info();
+    } else if (strcmp(op->valuestring, "claim") == 0) {
+        answer = setup_claim(request);
+    } else if (strcmp(op->valuestring, "networks") == 0) {
+        answer = setup_networks(request);
+    } else if (strcmp(op->valuestring, "wifi") == 0) {
+        answer = setup_wifi(request);
+    } else {
+        answer = setup_error("unknown", "This board doesn't know that request; it may need a firmware update.");
+    }
+    cJSON_Delete(request);
+    if (answer.size() > kSetupAnswerMax) {
+        answer = setup_error("failed", "The answer didn't fit.");
+    }
+    return answer;
+}
+
+struct SetupJob {
+    std::string request;
+    void (*done)(void *, const std::string &);
+    void *context;
+};
+
+void run_setup_job(void *arg)
+{
+    SetupJob *job = static_cast<SetupJob *>(arg);
+    job->done(job->context, setup_answer(job->request));
+    delete job;
+}
+
 void add_handler(httpd_handle_t server, const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *))
 {
     httpd_uri_t entry = {};
@@ -369,6 +513,7 @@ void portal_start(const std::string &failure)
     config.stack_size = 8192;  // the claim's ECDSA signature
     httpd_handle_t server = nullptr;
     ESP_ERROR_CHECK(httpd_start(&server, &config));
+    s_server = server;
 
     add_handler(server, "/", HTTP_GET, root_get);
     add_handler(server, "/rescan", HTTP_GET, rescan_get);
@@ -385,4 +530,17 @@ void portal_start(const std::string &failure)
     // list is never read while it's being rebuilt. httpd_queue_work runs the
     // scan on that task too.
     httpd_queue_work(server, [](void *) { scan_networks(); }, nullptr);
+}
+
+bool portal_setup_request(std::string request, void (*done)(void *context, const std::string &answer), void *context)
+{
+    if (s_server == nullptr) {
+        return false;
+    }
+    auto *job = new SetupJob{std::move(request), done, context};
+    if (httpd_queue_work(s_server, run_setup_job, job) != ESP_OK) {
+        delete job;
+        return false;
+    }
+    return true;
 }

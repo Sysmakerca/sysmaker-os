@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "cJSON.h"
 #include "esp_timer.h"
@@ -28,10 +29,14 @@
 #include "services/gatt/ble_svc_gatt.h"
 #include "sysmaker/app.h"
 
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
 #include "board_config.h"
 #include "commands.h"
 #include "device_info.h"
 #include "net.h"
+#include "portal.h"
 #include "sysmaker/events.h"
 
 extern "C" void ble_store_config_init(void);
@@ -53,6 +58,8 @@ constexpr size_t kMaxScanResponseName = 29;  // 31 bytes, less the field's heade
 constexpr int kErrNotACommand = 0x80;  // not {"name": "…"}
 constexpr int kErrNotAllowed = 0x81;   // portal-only
 constexpr int kErrUnknown = 0x82;      // the device doesn't know it
+// ATT application error of the setup characteristic: a request is still running.
+constexpr int kErrBusy = 0x83;
 
 // ble_hs_cfg.sm_sec_lvl: at 1 the security manager refuses pairing requests,
 // at 2 it pairs without MITM protection ("just works").
@@ -79,34 +86,59 @@ const ble_uuid128_t kServiceUuid = make_uuid(0x01);
 const ble_uuid128_t kInfoUuid = make_uuid(0x02);
 const ble_uuid128_t kStateUuid = make_uuid(0x03);
 const ble_uuid128_t kCommandUuid = make_uuid(0x04);
+const ble_uuid128_t kSetupUuid = make_uuid(0x05);
 
-enum Characteristic : uintptr_t { kInfo = 1, kState = 2, kCommand = 3 };
+enum Characteristic : uintptr_t { kInfo = 1, kState = 2, kCommand = 3, kSetup = 4 };
 
 struct Link {
     uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
-    int64_t since = 0;          // connected at (esp_timer µs)
-    bool subscribed = false;    // to state notifications
-    bool pairing_done = false;  // paired on this link; bonded once encryption follows
+    uint32_t generation = 0;          // tells this connection from a later one on the same handle
+    int64_t since = 0;                // connected at (esp_timer µs)
+    bool subscribed = false;          // to state notifications
+    bool setup_subscribed = false;    // to setup answers
+    bool pairing_done = false;        // paired on this link; bonded once encryption follows
+    bool setup_busy = false;          // a setup request is running on the portal's task
+    std::string setup_answer;         // the last one's answer
+};
+
+// A setup answer from the portal's task, on its way to the host task.
+struct SetupDone {
+    uint32_t generation;  // the link's (a pointer's width: 32 bits here)
+    std::string answer;
 };
 
 // Other tasks only read these.
 std::atomic<bool> s_running{false};  // the host task runs: events can be posted
 std::atomic<int> s_bonds{0};
+std::atomic<int> s_connections{0};
+std::atomic<bool> s_setup_wifi_saved{false};  // bluetooth_setup_mode's argument
+
+// Setup answers waiting for the host task (the portal's task adds them).
+SemaphoreHandle_t s_done_lock = nullptr;
+std::vector<SetupDone> s_done;
 
 // Only the host task touches the rest (after bluetooth_start).
 std::string s_name;
 bool s_synced = false;
 bool s_on = false;  // the portal's setting, as last applied
+// In setup mode with setup over Bluetooth: pairing stays open, and the setup
+// characteristic answers (even with Bluetooth off, on a board with no saved
+// network).
+bool s_setup = false;
 uint8_t s_own_addr_type = 0;
 int64_t s_window_until = 0;  // the pairing window's end (esp_timer µs); 0: never opened
 uint16_t s_state_handle = 0;
+uint16_t s_setup_handle = 0;
+uint32_t s_generation = 0;
 std::array<Link, CONFIG_BT_NIMBLE_MAX_CONNECTIONS> s_links;
-ble_gatt_chr_def s_characteristics[4] = {};
+ble_gatt_chr_def s_characteristics[5] = {};
 ble_gatt_svc_def s_services[2] = {};
 ble_npl_event s_state_event;
 ble_npl_event s_settings_event;
 ble_npl_event s_pairing_event;
 ble_npl_event s_forget_event;
+ble_npl_event s_setup_event;
+ble_npl_event s_answer_event;
 ble_npl_callout s_window_timer;
 ble_npl_callout s_guard_timer;
 
@@ -121,7 +153,13 @@ void post(ble_npl_event &event)
 
 bool window_open()
 {
-    return esp_timer_get_time() < s_window_until;
+    return s_setup || esp_timer_get_time() < s_window_until;
+}
+
+// Phones may connect: Bluetooth is on, or the board offers setup over it.
+bool active()
+{
+    return s_on || s_setup;
 }
 
 // An encrypted link with a bonded phone.
@@ -199,7 +237,7 @@ void advertise()
     if (ble_gap_adv_active()) {
         ble_gap_adv_stop();
     }
-    if (!s_on) {
+    if (!active()) {
         return;
     }
     const bool fast = window_open();
@@ -247,12 +285,79 @@ int run_command(os_mbuf *om)
     }
 }
 
+// Notifies a phone that asked for setup answers that one is ready: the
+// answer itself when it fits the link's MTU, else empty (read it).
+void notify_setup(const Link &link)
+{
+    if (!link.setup_subscribed) {
+        return;
+    }
+    const uint16_t mtu = ble_att_mtu(link.handle);
+    const bool fits = mtu > 3 && link.setup_answer.size() <= static_cast<size_t>(mtu - 3);
+    os_mbuf *om = ble_hs_mbuf_from_flat(link.setup_answer.data(), fits ? link.setup_answer.size() : 0);
+    if (om != nullptr) {
+        ble_gatts_notify_custom(link.handle, s_setup_handle, om);
+    }
+}
+
+// On the portal's task: hands the answer to the host task.
+void on_setup_done(void *context, const std::string &answer)
+{
+    SetupDone done{static_cast<uint32_t>(reinterpret_cast<uintptr_t>(context)), answer};
+    xSemaphoreTake(s_done_lock, portMAX_DELAY);
+    s_done.push_back(std::move(done));
+    xSemaphoreGive(s_done_lock);
+    post(s_answer_event);
+}
+
+// A setup request: runs on the portal's task; its answer comes back to
+// on_answer_event.
+int run_setup(Link &link, os_mbuf *om)
+{
+    const uint16_t length = OS_MBUF_PKTLEN(om);
+    if (length == 0 || length > kMaxCommand) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    if (link.setup_busy) {
+        return kErrBusy;
+    }
+    std::string text(length, '\0');
+    uint16_t copied = 0;
+    if (ble_hs_mbuf_to_flat(om, text.data(), length, &copied) != 0) {
+        return BLE_ATT_ERR_UNLIKELY;
+    }
+    text.resize(copied);
+    void *key = reinterpret_cast<void *>(static_cast<uintptr_t>(link.generation));
+    link.setup_answer.clear();
+    link.setup_busy = true;
+    if (!s_setup || !portal_setup_request(std::move(text), on_setup_done, key)) {
+        link.setup_busy = false;
+        link.setup_answer = R"({"error":"The device isn't in setup mode. Hold its button for 5 seconds, then try again.","code":"not_setup"})";
+        notify_setup(link);
+    }
+    return 0;
+}
+
 int on_access(uint16_t conn_handle, uint16_t, ble_gatt_access_ctxt *ctxt, void *arg)
 {
     if (!secure(conn_handle)) {
         return BLE_ATT_ERR_INSUFFICIENT_AUTHEN;
     }
     const auto characteristic = static_cast<Characteristic>(reinterpret_cast<uintptr_t>(arg));
+    if (characteristic == kSetup) {
+        Link *link = find_link(conn_handle);
+        if (link == nullptr) {
+            return BLE_ATT_ERR_UNLIKELY;
+        }
+        if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+            const std::string text = link->setup_busy ? R"({"pending":true})" : (link->setup_answer.empty() ? "{}" : link->setup_answer);
+            return os_mbuf_append(ctxt->om, text.data(), text.size()) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        return ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR ? run_setup(*link, ctxt->om) : BLE_ATT_ERR_UNLIKELY;
+    }
+    if (!s_on) {
+        return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;  // Bluetooth off: setup only
+    }
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         const std::string text = characteristic == kInfo ? device_info_json() : device_state_json();
         return os_mbuf_append(ctxt->om, text.data(), text.size()) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -285,7 +390,15 @@ bool add_service()
     command.access_cb = on_access;
     command.arg = reinterpret_cast<void *>(kCommand);
     command.flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC;
-    // s_characteristics[3] stays zero: the end of the list.
+
+    ble_gatt_chr_def &setup = s_characteristics[3];
+    setup.uuid = &kSetupUuid.u;
+    setup.access_cb = on_access;
+    setup.arg = reinterpret_cast<void *>(kSetup);
+    setup.flags = kRead | BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_NOTIFY |
+                  BLE_GATT_CHR_F_NOTIFY_INDICATE_ENC;
+    setup.val_handle = &s_setup_handle;
+    // s_characteristics[4] stays zero: the end of the list.
 
     s_services[0].type = BLE_GATT_SVC_TYPE_PRIMARY;
     s_services[0].uuid = &kServiceUuid.u;
@@ -307,7 +420,7 @@ bool add_service()
 
 void on_connect(uint16_t handle)
 {
-    if (!s_on) {
+    if (!active()) {
         drop(handle);
         return;
     }
@@ -315,7 +428,9 @@ void on_connect(uint16_t handle)
         if (link.handle == BLE_HS_CONN_HANDLE_NONE) {
             link = Link{};
             link.handle = handle;
+            link.generation = ++s_generation;
             link.since = esp_timer_get_time();
+            s_connections++;
             break;
         }
     }
@@ -327,6 +442,7 @@ void on_disconnect(uint16_t handle)
     Link *link = find_link(handle);
     if (link != nullptr) {
         *link = Link{};
+        s_connections--;
     }
 }
 
@@ -352,7 +468,7 @@ void on_encrypted(uint16_t handle, int status)
         return;  // a paired phone, back
     }
     link->pairing_done = false;
-    if (s_window_until == 0 || esp_timer_get_time() >= s_window_until + kPairingGraceUs) {
+    if (!s_setup && (s_window_until == 0 || esp_timer_get_time() >= s_window_until + kPairingGraceUs)) {
         ESP_LOGW(TAG, "a phone paired outside the pairing window; forgetting it");
         ble_gap_unpair(&desc.peer_id_addr);
         count_bonds();
@@ -403,9 +519,11 @@ int on_gap_event(ble_gap_event *event, void *)
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     }
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.attr_handle == s_state_handle) {
-            if (Link *link = find_link(event->subscribe.conn_handle); link != nullptr) {
+        if (Link *link = find_link(event->subscribe.conn_handle); link != nullptr) {
+            if (event->subscribe.attr_handle == s_state_handle) {
                 link->subscribed = event->subscribe.cur_notify != 0;
+            } else if (event->subscribe.attr_handle == s_setup_handle) {
+                link->setup_subscribed = event->subscribe.cur_notify != 0;
             }
         }
         break;
@@ -422,6 +540,9 @@ int on_gap_event(ble_gap_event *event, void *)
 
 void on_state_event(ble_npl_event *)
 {
+    if (!s_on) {
+        return;  // Bluetooth off: a phone there for setup gets no state
+    }
     std::string state;
     for (const Link &link : s_links) {
         if (link.handle == BLE_HS_CONN_HANDLE_NONE || !link.subscribed || !secure(link.handle)) {
@@ -444,10 +565,12 @@ void on_state_event(ble_npl_event *)
 void close_window()
 {
     ble_npl_callout_stop(&s_window_timer);
-    if (window_open()) {
+    if (esp_timer_get_time() < s_window_until) {
         s_window_until = esp_timer_get_time();
     }
-    ble_hs_cfg.sm_sec_lvl = kRefusePairing;
+    if (!s_setup) {
+        ble_hs_cfg.sm_sec_lvl = kRefusePairing;  // setup mode keeps pairing open
+    }
 }
 
 void on_settings_event(ble_npl_event *)
@@ -458,11 +581,42 @@ void on_settings_event(ble_npl_event *)
     }
     s_on = on;
     ESP_LOGI(TAG, "Bluetooth %s", on ? "on" : "off (portal setting)");
-    if (!on) {
+    if (!active()) {
         close_window();
         drop_all();
     }
     advertise();
+}
+
+void on_setup_event(ble_npl_event *)
+{
+    if (!s_on && s_setup_wifi_saved) {
+        ESP_LOGI(TAG, "setup mode; Bluetooth is off (portal setting): setup over the setup network only");
+        return;
+    }
+    s_setup = true;
+    ble_npl_callout_stop(&s_window_timer);
+    ble_hs_cfg.sm_sec_lvl = kAllowPairing;
+    ESP_LOGI(TAG, "setup mode: pairing open, setup over Bluetooth as \"%s\"", s_name.c_str());
+    advertise();
+}
+
+// Setup answers, back from the portal's task: to their links, if still there.
+void on_answer_event(ble_npl_event *)
+{
+    std::vector<SetupDone> done;
+    xSemaphoreTake(s_done_lock, portMAX_DELAY);
+    done.swap(s_done);
+    xSemaphoreGive(s_done_lock);
+    for (SetupDone &answer : done) {
+        for (Link &link : s_links) {
+            if (link.handle != BLE_HS_CONN_HANDLE_NONE && link.generation == answer.generation) {
+                link.setup_busy = false;
+                link.setup_answer = std::move(answer.answer);
+                notify_setup(link);
+            }
+        }  // else that phone has gone
+    }
 }
 
 void on_pairing_event(ble_npl_event *)
@@ -596,6 +750,9 @@ void bluetooth_start()
     ble_npl_event_init(&s_settings_event, on_settings_event, nullptr);
     ble_npl_event_init(&s_pairing_event, on_pairing_event, nullptr);
     ble_npl_event_init(&s_forget_event, on_forget_event, nullptr);
+    ble_npl_event_init(&s_setup_event, on_setup_event, nullptr);
+    ble_npl_event_init(&s_answer_event, on_answer_event, nullptr);
+    s_done_lock = xSemaphoreCreateMutex();
     ble_npl_callout_init(&s_window_timer, queue, on_window_timer, nullptr);
     ble_npl_callout_init(&s_guard_timer, queue, on_guard_timer, nullptr);
 
@@ -632,6 +789,17 @@ void bluetooth_state_changed()
     post(s_state_event);
 }
 
+void bluetooth_setup_mode(bool wifi_saved)
+{
+    s_setup_wifi_saved = wifi_saved;
+    post(s_setup_event);
+}
+
+int bluetooth_connections()
+{
+    return s_connections;
+}
+
 bool bluetooth_enabled()
 {
     return s_running && board_config_get().bluetooth_enabled;
@@ -652,6 +820,11 @@ void bluetooth_open_pairing()
 }
 void bluetooth_forget() {}
 void bluetooth_state_changed() {}
+void bluetooth_setup_mode(bool) {}
+int bluetooth_connections()
+{
+    return 0;
+}
 bool bluetooth_enabled()
 {
     return false;

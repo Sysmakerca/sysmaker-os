@@ -217,7 +217,7 @@ void setup_idle_check(void *)
 {
     static int idle_minutes = 0;
     wifi_sta_list_t clients = {};
-    if (esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0) {
+    if ((esp_wifi_ap_get_sta_list(&clients) == ESP_OK && clients.num > 0) || bluetooth_connections() > 0) {
         idle_minutes = 0;
         return;
     }
@@ -272,6 +272,8 @@ void start_setup_mode(const std::string &failure, bool has_saved_network)
 
     confirm_firmware();
     portal_start(failure);
+    // After the portal: Bluetooth hands its setup requests to it.
+    bluetooth_setup_mode(has_saved_network);
 
     if (has_saved_network) {
         esp_timer_create_args_t args = {};

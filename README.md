@@ -168,6 +168,8 @@ What 1.1.0 added:
   (`paired`: how many phones are bonded).
 - `cmd/config` may carry `"bluetooth":{"enabled":false}` (missing: on). Off stops
   advertising and drops every connection; kept in NVS with the other settings.
+  (From 1.3.0, a board in setup mode with no saved network still offers setup
+  over Bluetooth: "Setting up over Bluetooth".)
 - `cmd/bluetooth_forget` (not retained; a retained copy is ignored) deletes every
   bond and raises `bluetooth.forgotten` `{"removed":n}`.
 - Events `bluetooth.paired` `{"paired":n}` after a phone pairs, and
@@ -192,6 +194,9 @@ MQTT private key, so the portal checks it against the board's certificate.
 network is erased, and `setup.saved` reaches the portal after the next connect.
 An empty password means an open network; otherwise 8 to 64 characters.
 
+From 1.3.0 the same four are also offered over Bluetooth ("Setting up over
+Bluetooth").
+
 ## Bluetooth
 
 NimBLE, as a peripheral. The board advertises under the same name as its setup
@@ -204,6 +209,7 @@ is in the scan response). Its characteristics (`…` =
 | `6e5a0002…` info | read | the same JSON as `/api/v1/info` |
 | `6e5a0003…` state | read, notify | the state JSON (as on the `state` topic) |
 | `6e5a0004…` command | write with response | `{"name":"display","payload":{…}}` or `{"name":"identify"}` |
+| `6e5a0005…` setup | write with response, read, notify | in setup mode, the setup network's API (below; 1.3.0) |
 
 - Commands go through the same path as the portal's, to the device's hooks, but
   only device commands and `identify`: never `firmware`, `config`, `restart`,
@@ -212,13 +218,42 @@ is in the scan response). Its characteristics (`…` =
 - Every characteristic needs an encrypted link with a bonded phone: LE Secure
   Connections, bonding, no input or output ("just works").
 - New phones pair only within 2 minutes of a short BOOT press (under 1 s), which
-  also runs the device's `identify` hook; outside that window pairing is
-  refused. A link that doesn't become encrypted and bonded within a minute is
-  dropped. A successful pairing raises `bluetooth.paired`.
+  also runs the device's `identify` hook, or while the board is in setup mode
+  (1.3.0); otherwise pairing is refused. A link that doesn't become encrypted
+  and bonded within a minute is dropped. A successful pairing raises
+  `bluetooth.paired`.
 - Bonds are kept in NVS (up to 8; when full, the oldest goes).
 - A state notification carries the whole JSON when it fits the link's MTU (the
   board offers 256); otherwise it is empty, and the phone reads the
   characteristic.
+
+### Setting up over Bluetooth
+
+From 1.3.0, in setup mode, the setup characteristic offers what the setup
+network's API does, so a phone or browser can add the board without joining
+its network (and stays online to claim it). The phone writes a request, a JSON
+object; once the answer is ready the board notifies it (the whole answer when it
+fits the MTU, else an empty notification), and a read returns it
+(`{"pending":true}` while the request still runs, `{}` before any). One request
+at a time per phone: another write meanwhile fails with ATT error `0x83`.
+
+| Request | Answer |
+| --- | --- |
+| `{"op":"info"}` | `/api/v1/info`'s JSON plus `"setup":true` and `"failure"`: why the saved network didn't work, or null |
+| `{"op":"claim","nonce":"…"}` | `{"device_id","nonce","signature"}`, as `/api/v1/claim` |
+| `{"op":"networks","rescan":true,"from":0}` | `{"networks":[{"ssid","rssi","secure"}],"next":n}`: a page of the list from `from` (both optional), as many as fit 512 bytes; `next` is where the next page starts, null on the last; `rescan` scans first (about 3 s) |
+| `{"op":"wifi","ssid":"…","password":"…"}` | `{"ok":true}`, then the board restarts (after 3 s) to join it |
+| anything else | `{"error":"…","code":"invalid"\|"unprovisioned"\|"failed"\|"unknown"\|"not_setup"}` |
+
+- The requests run on the setup page's task, with the same code as the HTTP API.
+- Pairing stays open for the whole of setup mode, as joining the setup network
+  is: being in setup mode is the proof that someone is at the board.
+- With Bluetooth off (`cmd/config`), a board with no saved network (new, or
+  reset with the 5 s hold) still offers setup over Bluetooth, and only the setup
+  characteristic answers (the others refuse with an authorization error). A
+  board whose saved network fails keeps Bluetooth off: only its setup network.
+- A phone connected over Bluetooth counts as activity for setup mode's idle
+  timeout, as a phone on the setup network does.
 
 ## Releasing SysMaker OS
 

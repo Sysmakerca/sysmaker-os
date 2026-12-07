@@ -8,12 +8,18 @@
 //   command  6e5a0004-…  write with response: {"name":"display","payload":{…}} or
 //                        {"name":"identify"}, run by command_run (commands.h);
 //                        device commands and identify only
+//   setup    6e5a0005-…  write with response, read, notify: in setup mode, the
+//                        setup network's API ({"op":"info"|"claim"|"networks"|
+//                        "wifi", …}, portal.h); write a request, then read its
+//                        answer once an (empty) notification says it's ready
 // (… = -7b1c-4a5e-9f2d-53594d4b5253). Every characteristic needs an encrypted
 // link with a bonded phone: LE Secure Connections, "just works". New phones
 // pair only within 2 minutes of a short BOOT press, which also runs the
-// device's identify hook; outside that window pairing is refused. Bonds are
-// kept in NVS. The portal can turn Bluetooth off (cmd/config) and forget every
-// phone (cmd/bluetooth_forget).
+// device's identify hook, or while the board is in setup mode; otherwise
+// pairing is refused. Bonds are kept in NVS. The portal can turn Bluetooth off
+// (cmd/config) and forget every phone (cmd/bluetooth_forget). With Bluetooth
+// off, a board in setup mode with no saved network (new, or reset) still
+// offers setup, and only setup.
 //
 // When the stack isn't built in (CONFIG_BT_NIMBLE_ENABLED off), all of this
 // does nothing.
@@ -28,6 +34,14 @@ void bluetooth_settings_changed();
 
 // A short BOOT press: accept new phones for 2 minutes, and identify.
 void bluetooth_open_pairing();
+
+// The board is in setup mode (net.cpp): pairing stays open and the setup
+// characteristic answers, until the board restarts. `wifi_saved`: a saved
+// network failed (Bluetooth off then means no setup over Bluetooth).
+void bluetooth_setup_mode(bool wifi_saved);
+
+// How many phones are connected now (setup mode counts them as activity).
+int bluetooth_connections();
 
 // cmd/bluetooth_forget: deletes every bond, drops connections, and raises
 // bluetooth.forgotten.
