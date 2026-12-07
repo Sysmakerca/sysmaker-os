@@ -96,7 +96,6 @@ struct Link {
     int64_t since = 0;                // connected at (esp_timer µs)
     bool subscribed = false;          // to state notifications
     bool setup_subscribed = false;    // to setup answers
-    bool pairing_done = false;        // paired on this link; bonded once encryption follows
     bool setup_busy = false;          // a setup request is running on the portal's task
     std::string setup_answer;         // the last one's answer
 };
@@ -141,8 +140,23 @@ ble_npl_event s_setup_event;
 ble_npl_event s_answer_event;
 ble_npl_callout s_window_timer;
 ble_npl_callout s_guard_timer;
+// NimBLE writes a phone's keys only when a pairing bonds: a bonded phone that
+// comes back just encrypts (NimBLE reports "pairing complete" for both), so
+// the write tells a new pairing from a phone coming back.
+ble_store_write_fn *s_store_write = nullptr;
+std::array<uint8_t, 6> s_new_bond = {};  // its identity address
+bool s_new_bond_pending = false;
 
 int on_gap_event(ble_gap_event *event, void *);
+
+int on_store_write(int obj_type, const ble_store_value *value)
+{
+    if (obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        memcpy(s_new_bond.data(), value->sec.peer_addr.val, s_new_bond.size());
+        s_new_bond_pending = true;
+    }
+    return s_store_write(obj_type, value);
+}
 
 void post(ble_npl_event &event)
 {
@@ -458,16 +472,32 @@ void on_encrypted(uint16_t handle, int status)
     if (ble_gap_conn_find(handle, &desc) != 0) {
         return;
     }
+    const bool new_bond =
+        s_new_bond_pending && memcmp(s_new_bond.data(), desc.peer_id_addr.val, s_new_bond.size()) == 0;
+    if (new_bond) {
+        s_new_bond_pending = false;
+    }
     if (!desc.sec_state.bonded) {
         ESP_LOGW(TAG, "a phone paired without bonding; dropping it");
         drop(handle);
         return;
     }
-    Link *link = find_link(handle);
-    if (link == nullptr || !link->pairing_done) {
+    // LE Secure Connections only (see bluetooth_start for why not NimBLE's own
+    // "SC only" mode).
+    ble_store_key_sec key = {};
+    key.peer_addr = desc.peer_id_addr;
+    ble_store_value_sec bond = {};
+    if (ble_store_read_peer_sec(&key, &bond) != 0) {
+        ESP_LOGW(TAG, "no bond record for an encrypted link");
+    } else if (!bond.sc) {
+        ESP_LOGW(TAG, "a phone paired without LE Secure Connections; forgetting it");
+        ble_gap_unpair(&desc.peer_id_addr);
+        count_bonds();
+        return;
+    }
+    if (!new_bond) {
         return;  // a paired phone, back
     }
-    link->pairing_done = false;
     if (!s_setup && (s_window_until == 0 || esp_timer_get_time() >= s_window_until + kPairingGraceUs)) {
         ESP_LOGW(TAG, "a phone paired outside the pairing window; forgetting it");
         ble_gap_unpair(&desc.peer_id_addr);
@@ -498,10 +528,9 @@ int on_gap_event(ble_gap_event *event, void *)
         advertise();
         break;
     case BLE_GAP_EVENT_PARING_COMPLETE:
+        // Also sent when a bonded phone comes back; on_store_write tells new bonds.
         if (event->pairing_complete.status != 0) {
             ESP_LOGW(TAG, "pairing failed (%d)", event->pairing_complete.status);
-        } else if (Link *link = find_link(event->pairing_complete.conn_handle); link != nullptr) {
-            link->pairing_done = true;
         }
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
@@ -728,11 +757,14 @@ void bluetooth_start()
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;  // full: the oldest bond goes
     // LE Secure Connections with bonding and no input or output: "just works".
+    // Not NimBLE's "SC only" mode: that wants a MITM-protected key for every
+    // encrypted attribute, which "just works" never gives, so every read failed
+    // (ATT 0x05) after a good pairing. on_encrypted turns legacy pairing away.
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_mitm = 0;
     ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_sc_only = 1;
+    ble_hs_cfg.sm_sc_only = 0;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_sec_lvl = kRefusePairing;  // until a short BOOT press
@@ -744,6 +776,10 @@ void bluetooth_start()
     }
     ble_svc_gap_device_name_set(s_name.c_str());
     ble_store_config_init();  // bonds in NVS
+    s_store_write = ble_hs_cfg.store_write_cb;
+    if (s_store_write != nullptr) {
+        ble_hs_cfg.store_write_cb = on_store_write;
+    }
 
     ble_npl_eventq *queue = nimble_port_get_dflt_eventq();
     ble_npl_event_init(&s_state_event, on_state_event, nullptr);

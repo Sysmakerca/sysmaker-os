@@ -216,12 +216,17 @@ is in the scan response). Its characteristics (`…` =
   `crash` or `bluetooth_forget`. A failed write answers an ATT error: `0x80` not
   a command, `0x81` not allowed over Bluetooth, `0x82` the device doesn't know it.
 - Every characteristic needs an encrypted link with a bonded phone: LE Secure
-  Connections, bonding, no input or output ("just works").
+  Connections, bonding, no input or output ("just works"). A phone that pairs
+  without LE Secure Connections (legacy pairing) is forgotten. Before 1.3.1,
+  NimBLE's own "SC only" mode was on: it wants a MITM-protected key, which
+  "just works" never gives, so every read failed (ATT `0x05`) after pairing.
 - New phones pair only within 2 minutes of a short BOOT press (under 1 s), which
   also runs the device's `identify` hook, or while the board is in setup mode
   (1.3.0); otherwise pairing is refused. A link that doesn't become encrypted
-  and bonded within a minute is dropped. A successful pairing raises
-  `bluetooth.paired`.
+  and bonded within a minute is dropped. A new bond raises `bluetooth.paired`;
+  a bonded phone coming back raises nothing and is kept, in or out of the
+  window (before 1.3.1 it was taken for a new pairing: outside the window, the
+  board forgot it).
 - Bonds are kept in NVS (up to 8; when full, the oldest goes).
 - A state notification carries the whole JSON when it fits the link's MTU (the
   board offers 256); otherwise it is empty, and the phone reads the
