@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.0.0 (not released yet)
+## Not released yet
+
+- The repository moved to https://github.com/Sysmakerca/sysmaker-os and is
+  public (the old address redirects). Docs and the library files point there.
+
+## 2.0.0 (2026-12-31)
 
 A portable OS: the same behaviour, and the same messages on the wire, on more
 boards and toolchains.

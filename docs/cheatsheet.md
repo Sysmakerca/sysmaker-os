@@ -93,5 +93,5 @@ OS (and its tag) before the house number.
 | Commit (new files: `hn git -C sysmaker-os add FILE` first) | `hn git -C sysmaker-os commit -am "SysMaker OS 2.0.0: what changed"` |
 | Tag it | `hn git -C sysmaker-os tag -a v2.0.0 -m "SysMaker OS 2.0.0"` |
 | Push it and its tag | `hn git -C sysmaker-os push origin HEAD:main v2.0.0` |
-| Its CI run (once pushed) | `hn gh run list -R igormatias/ESP32S3-Sysmaker-OS -L 5` |
+| Its CI run (once pushed) | `hn gh run list -R Sysmakerca/sysmaker-os -L 5` |
 | The house number uses it (then commit the house number) | `hn git add sysmaker-os` |

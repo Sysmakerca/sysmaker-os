@@ -1,5 +1,7 @@
 # SysMaker OS
 
+https://github.com/Sysmakerca/sysmaker-os · Apache-2.0 · docs: https://docs.sysmakerca.com
+
 The part of every SysMaker device's firmware that isn't the device:
 
 - **Identity**: device ID, hardware revision, MQTT key and certificate from the
@@ -72,7 +74,7 @@ my-device/
 To start one: copy `examples/blank` into a new repository, then
 
 ```sh
-git submodule add ../ESP32S3-Sysmaker-OS.git sysmaker-os   # relative to the device repo's URL
+git submodule add https://github.com/Sysmakerca/sysmaker-os.git sysmaker-os
 git -C sysmaker-os checkout v2.0.0
 ```
 

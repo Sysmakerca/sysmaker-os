@@ -11,6 +11,12 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:PartitionScheme=custom --library 
 
 ## Setting it up
 
+- **Install.** Arduino IDE: download the repository as a ZIP
+  (https://github.com/Sysmakerca/sysmaker-os, Code > Download ZIP, or a
+  release's tag), then Sketch > Include Library > Add .ZIP Library.
+  arduino-cli: `arduino-cli lib install --git-url https://github.com/Sysmakerca/sysmaker-os.git#v2.0.0`
+  (it needs `arduino-cli config set library.enable_unsafe_install true` once).
+  PlatformIO: `lib_deps = https://github.com/Sysmakerca/sysmaker-os.git#v2.0.0`.
 - **Partitions.** Tools > Partition Scheme > **Custom**, with the OS's table as
   `partitions.csv` in the sketch's folder (`examples/Lamp/partitions.csv` is
   `partitions/4MB.csv`; use `8MB.csv` or `16MB.csv` for larger flash). The OS

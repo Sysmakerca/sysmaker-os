@@ -4,6 +4,7 @@
   "description": "SysMaker OS: Wi-Fi setup, the SysMaker portal over MQTT, phone pairing over Bluetooth, firmware updates and crash reports for ESP32 devices.",
   "keywords": ["sysmaker", "iot", "mqtt", "esp32", "bluetooth", "ota"],
   "homepage": "https://docs.sysmakerca.com",
+  "repository": {"type": "git", "url": "https://github.com/Sysmakerca/sysmaker-os.git"},
   "license": "Apache-2.0",
   "frameworks": ["arduino", "espidf"],
   "platforms": ["espressif32"],
