@@ -95,3 +95,17 @@ OS (and its tag) before the house number.
 | Push it and its tag | `hn git -C sysmaker-os push origin HEAD:main v2.0.0` |
 | Its CI run (once pushed) | `hn gh run list -R Sysmakerca/sysmaker-os -L 5` |
 | The house number uses it (then commit the house number) | `hn git add sysmaker-os` |
+
+## Firmware uploads
+
+`tools/publish_firmware.sh` uploads over SFTP as the SSH host `sysmaker-fw`,
+an account that can only add releases (the README's "Uploading firmware
+releases"). Set it up once per computer.
+
+| What | Command |
+| --- | --- |
+| Make the upload key (press Enter twice: no passphrase), then give `%USERPROFILE%\.ssh\sysmaker_fw_upload.pub` to the firmware site's operator | `ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\sysmaker_fw_upload" -C sysmaker-fw-upload` |
+| Add the `sysmaker-fw` alias (its lines are in the README) | `notepad "$env:USERPROFILE\.ssh\config"` |
+| Check it: the house number's releases, as the script sees them | `hn bash -c "echo 'ls house-number/releases' \| sftp.exe -q -b - sysmaker-fw"` |
+| Publish the house number's build with it (installs nothing yet) | `hn tools/idf.sh tools/publish_firmware.sh --notes "What changed"` |
+| Publish through another SSH host or alias | `hn bash -c "SYSMAKER_UPLOAD_HOST=other-alias tools/idf.sh tools/publish_firmware.sh"` |

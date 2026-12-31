@@ -20,8 +20,11 @@
 #   2. tools/publish_firmware.sh [--notes "What changed"]   (the device's wrapper; its
 #      sysmaker.conf names the product, the firmware site path and the project)
 #
-# Uploads with Windows OpenSSH (scp.exe/ssh.exe through WSL interop), which holds
-# the VPS key. Files live in /docker/firmware/files/<SYSMAKER_FIRMWARE_PATH>/releases/ on the VPS.
+# Uploads over SFTP with the computer's OpenSSH for Windows (sftp.exe/scp.exe
+# through WSL interop, which hold the key), to the SSH host SYSMAKER_UPLOAD_HOST:
+# by default the alias sysmaker-fw (README, "Uploading firmware releases"). That
+# account can only write <SYSMAKER_FIRMWARE_PATH>/releases/ on the firmware site;
+# its paths are the site's, as in the URLs.
 set -euo pipefail
 
 # The device project: the folder with sysmaker.conf (SYSMAKER_PROJECT_DIR, which
@@ -31,13 +34,14 @@ PROJECT_DIR=${SYSMAKER_PROJECT_DIR:-$PWD}
 # shellcheck source=/dev/null
 . "$PROJECT_DIR/sysmaker.conf"
 : "${SYSMAKER_PRODUCT:?sysmaker.conf must set SYSMAKER_PRODUCT}" "${SYSMAKER_FIRMWARE_PATH:?sysmaker.conf must set SYSMAKER_FIRMWARE_PATH}" "${SYSMAKER_PROJECT_NAME:?sysmaker.conf must set SYSMAKER_PROJECT_NAME}"
+[[ $SYSMAKER_FIRMWARE_PATH =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || { echo "SYSMAKER_FIRMWARE_PATH must be letters, digits, '.', '_', '-' and '/', not \"$SYSMAKER_FIRMWARE_PATH\"." >&2; exit 1; }
 SYSMAKER_CHIP=${SYSMAKER_CHIP:-esp32s3}
 PRODUCT=$SYSMAKER_PRODUCT
 APP=$SYSMAKER_PROJECT_NAME
 API=${SYSMAKER_API:-https://api.sysmakerca.com/v1}
 TOKEN_FILE=${XDG_CONFIG_HOME:-$HOME/.config}/sysmaker/token
-HOST=root@72.62.101.88
-REMOTE=/docker/firmware/files/$SYSMAKER_FIRMWARE_PATH/releases
+UPLOAD_HOST=${SYSMAKER_UPLOAD_HOST:-sysmaker-fw}
+REMOTE=$SYSMAKER_FIRMWARE_PATH/releases
 BASE_URL=https://fw.sysmakerca.com/$SYSMAKER_FIRMWARE_PATH/releases
 
 notes=''
@@ -51,6 +55,10 @@ done
 cd "$PROJECT_DIR"
 command -v idf.py > /dev/null || { echo "Activate ESP-IDF first: source ~/.espressif/tools/activate_idf_v6.1.1.sh" >&2; exit 1; }
 [ -f "$TOKEN_FILE" ] || { echo "Sign in first: tools/provision.sh login" >&2; exit 1; }
+# ssh -G prints the alias itself as the host name when no "Host" block defines it.
+if [ "$UPLOAD_HOST" = sysmaker-fw ] && ssh.exe -G sysmaker-fw 2> /dev/null | tr -d '\r' | grep -qx 'hostname sysmaker-fw'; then
+    echo "Add the SSH alias sysmaker-fw first (README, \"Uploading firmware releases\")." >&2; exit 1
+fi
 version=$(tr -d '[:space:]' < version.txt)
 [[ $version =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]] || { echo "version.txt must be MAJOR.MINOR.PATCH, not \"$version\"." >&2; exit 1; }
 
@@ -66,30 +74,45 @@ declare -A files=(
     [ota_data_initial.bin]=build/ota_data_initial.bin
 )
 sha() { sha256sum "$1" | cut -d' ' -f1; }
+# Runs the SFTP commands on stdin; it stops at the first that fails, unless it starts with "-".
+sftp_run() { sftp.exe -q -b - "$UPLOAD_HOST" > /dev/null; }
+# Says which file the public URLs serve differently from the build, if any.
+public_differs() {
+    local name
+    for name in "${!files[@]}"; do
+        [ "$(curl -fsS "$BASE_URL/$version/$name" | sha256sum | cut -d' ' -f1)" = "$(sha "${files[$name]}")" ] ||
+            { echo "$BASE_URL/$version/$name"; return 0; }
+    done
+    return 1
+}
 
 # A version is published once. Re-running with the same build only registers it.
-remote_sums=$(ssh.exe "$HOST" "cd $REMOTE/$version 2>/dev/null && sha256sum *.bin" | tr -d '\r' || true)
-if [ -n "$remote_sums" ]; then
-    for name in "${!files[@]}"; do
-        grep -q "^$(sha "${files[$name]}")  $name\$" <<< "$remote_sums" ||
-            { echo "Version $version is already published, from another build. Bump version.txt." >&2; exit 1; }
-    done
-    echo "Version $version is already uploaded; registering it."
-else
-    staging="$REMOTE/.uploading-$version"
-    ssh.exe "$HOST" "rm -rf $staging && mkdir -p $staging"
-    for name in "${!files[@]}"; do
-        scp.exe -q "$(wslpath -w "${files[$name]}")" "$HOST:$staging/$name"
-    done
-    # Appears all at once, never half-uploaded.
-    ssh.exe "$HOST" "mv $staging $REMOTE/$version"
-fi
+found=$(curl -sS -o /dev/null -w '%{http_code}' "$BASE_URL/$version/$APP.bin") || { echo "Can't reach $BASE_URL." >&2; exit 1; }
+case "$found" in
+    200)
+        if public_differs > /dev/null; then
+            echo "Version $version is already published, from another build. Bump version.txt." >&2; exit 1
+        fi
+        echo "Version $version is already uploaded; registering it." ;;
+    404)
+        staging="$REMOTE/.uploading-$version"
+        if ! printf 'mkdir %s\n' "$staging" | sftp_run 2> /dev/null; then
+            # Left by an upload that stopped half-way (if the host can't be reached, this fails too, and says why).
+            printf -- '-rm %s/*\n-rmdir %s\nmkdir %s\n' "$staging" "$staging" "$staging" | sftp_run
+        fi
+        for name in "${!files[@]}"; do
+            scp.exe -q "$(wslpath -w "${files[$name]}")" "$UPLOAD_HOST:$staging/$name" < /dev/null
+        done
+        # Appears all at once, never half-uploaded. Refused if the version is there by now.
+        printf 'rename %s %s\n' "$staging" "$REMOTE/$version" | sftp_run ||
+            { echo "Couldn't put $staging in place as $REMOTE/$version." >&2; exit 1; } ;;
+    *) echo "$BASE_URL/$version/$APP.bin answered $found." >&2; exit 1 ;;
+esac
 
 # What the public URLs serve must be the build.
-for name in "${!files[@]}"; do
-    public=$(curl -fsS "$BASE_URL/$version/$name" | sha256sum | cut -d' ' -f1)
-    [ "$public" = "$(sha "${files[$name]}")" ] || { echo "$BASE_URL/$version/$name doesn't match the build." >&2; exit 1; }
-done
+if differs=$(public_differs); then
+    echo "$differs doesn't match the build." >&2; exit 1
+fi
 
 body=$(python - "$APP.bin" "$version" "$notes" "$BASE_URL/$version" \
     "$(sha "build/$APP.bin")" "$(stat -c %s "build/$APP.bin")" \

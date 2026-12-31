@@ -354,10 +354,46 @@ factory data with esptool). On ESP-IDF it is `CONFIG_SYSMAKER_SERIAL_PROVISIONIN
    chip and a device against it, compile `examples/Lamp` (`docs/cheatsheet.md`).
 2. Bump `VERSION` (MAJOR.MINOR.PATCH), commit, tag `vX.Y.Z`, push the tag.
 3. In each device that should get it: `git -C sysmaker-os fetch --tags && git -C sysmaker-os checkout vX.Y.Z`,
-   bump the device's `version.txt`, commit, then `tools/publish_firmware.sh` and roll it out in the portal.
+   bump the device's `version.txt`, commit, then `tools/publish_firmware.sh` (set it up once:
+   "Uploading firmware releases", below) and roll it out in the portal.
 
 A change to `partitions.csv` can't reach boards over the air: they need
 `tools/provision.sh` again (USB). Keep it fixed within a major version.
+
+### Uploading firmware releases
+
+`tools/publish_firmware.sh` puts a release on the firmware site over SFTP, as
+the SSH host `sysmaker-fw` (to use another, set `SYSMAKER_UPLOAD_HOST` in
+`sysmaker.conf` or the environment). It runs the computer's OpenSSH for
+Windows (`sftp.exe`, `scp.exe`) through WSL interop, so the key and the alias
+live in `%USERPROFILE%\.ssh`. The account behind it gets no shell and no
+commands: it can only add releases under `<SYSMAKER_FIRMWARE_PATH>/releases/`
+(its paths are the site's, as in the URLs), and can't change releases it
+didn't upload. Boards check each download's SHA-256 against the release the
+portal registered, so a changed file is refused, not installed.
+
+Once per computer:
+
+1. Make a key without a passphrase (the script can't type one) and give the
+   `.pub` file to whoever runs the firmware site, who adds it to the account:
+   `ssh-keygen -t ed25519 -f "$env:USERPROFILE\.ssh\sysmaker_fw_upload" -C sysmaker-fw-upload`
+   (PowerShell; press Enter twice).
+2. Add the alias to `%USERPROFILE%\.ssh\config`:
+
+   ```
+   Host sysmaker-fw
+       HostName fw.sysmakerca.com
+       User fwupload
+       IdentityFile ~/.ssh/sysmaker_fw_upload
+       IdentitiesOnly yes
+   ```
+
+3. Connect once: `sftp sysmaker-fw`, accept the host key if its fingerprint is
+   the one the site's operator gave you, `ls <SYSMAKER_FIRMWARE_PATH>/releases`,
+   then `bye`.
+
+A new product (a new `SYSMAKER_FIRMWARE_PATH`) needs its `releases` folder on
+the site before its first upload; the site's operator makes it.
 
 ## Licence
 
