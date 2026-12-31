@@ -261,7 +261,7 @@ int listen_on_loopback(int &port)
 TEST(k02_host_mqtt_client_uses_mutual_tls)
 {
     const test::Credentials server = test::make_credentials("localhost");
-    const test::Credentials board = test::make_credentials("HNUM-000001-5");
+    static const test::Credentials board = test::make_credentials("HNUM-000001-5");
 
     SSL_CTX *context = SSL_CTX_new(TLS_server_method());
     X509 *server_certificate = certificate_of(server.certificate_pem);
@@ -275,11 +275,13 @@ TEST(k02_host_mqtt_client_uses_mutual_tls)
     int port = 0;
     const int listener = listen_on_loopback(port);
     static Recorder events;
+    // MqttConfig points at the PEM texts: they must outlive the client.
+    static const std::string ca_pem = test::ca_pem();
     port::MqttConfig config;
     config.uri = "mqtts://localhost:" + std::to_string(port);
-    config.ca_pem = test::ca_pem();
-    config.certificate_pem = board.certificate_pem;
-    config.key_pem = board.key_pem;
+    config.ca_pem = ca_pem.c_str();
+    config.certificate_pem = board.certificate_pem.c_str();
+    config.key_pem = board.key_pem.c_str();
     config.client_id = "HNUM-000001-5";
     config.reconnect_ms = 200;
     port::Mqtt &client = *host::new_mqtt();

@@ -20,15 +20,15 @@ public:
         if (client_ != nullptr) {
             return true;
         }
-        config_ = config;  // the client keeps pointers into these strings
+        config_ = config;  // the client keeps pointers into these strings, and the PEM texts' own
         events_ = events;
 
         esp_mqtt_client_config_t c = {};
         c.broker.address.uri = config_.uri.c_str();
-        c.broker.verification.certificate = config_.ca_pem.c_str();
+        c.broker.verification.certificate = config_.ca_pem;
         c.credentials.client_id = config_.client_id.c_str();
-        c.credentials.authentication.certificate = config_.certificate_pem.c_str();
-        c.credentials.authentication.key = config_.key_pem.c_str();
+        c.credentials.authentication.certificate = config_.certificate_pem;
+        c.credentials.authentication.key = config_.key_pem;
         c.session.keepalive = config_.keepalive_s;
         c.session.last_will.topic = config_.will_topic.c_str();
         c.session.last_will.msg = config_.will_payload.c_str();

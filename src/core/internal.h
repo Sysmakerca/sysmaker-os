@@ -85,7 +85,10 @@ struct TelemetrySource {
 
 struct Registry {
     std::string name = "SysMaker device";
-    std::string manifest;  // minified JSON, or ""
+    // Minified JSON, or "": the device's own text when it is in flash
+    // (System::is_read_only), else manifest_copy's.
+    const char *manifest = "";
+    std::string manifest_copy;
     std::function<void()> start;
     std::function<void(std::vector<PageRow> &)> page;
     std::vector<std::pair<std::string, CommandHandler>> commands;

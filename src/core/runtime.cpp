@@ -156,7 +156,16 @@ void start(const Device &device)
     }
     Registry &r = registry();
     r.name = device.name != nullptr ? device.name : "SysMaker device";
-    r.manifest = device.manifest != nullptr ? device.manifest : "";
+    // About 4 KB on a real product: kept where it is when that is flash, as
+    // 1.x did, instead of a copy in RAM for as long as the board runs.
+    if (device.manifest != nullptr && device.manifest[0] != '\0') {
+        if (P().system->is_read_only(device.manifest)) {
+            r.manifest = device.manifest;
+        } else {
+            r.manifest_copy = device.manifest;
+            r.manifest = r.manifest_copy.c_str();
+        }
+    }
     r.start = device.start;
     r.page = device.page;
     resolve_options(device.options);

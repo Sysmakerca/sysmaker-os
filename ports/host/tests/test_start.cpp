@@ -108,9 +108,11 @@ TEST(z01_start_connects_with_the_board_s_certificate)
     const port::MqttConfig &config = s_broker.config;
     CHECK_EQ(config.uri, std::string("mqtts://broker.test:8883"));
     CHECK_EQ(config.client_id, std::string(kDevice));
-    CHECK_EQ(config.certificate_pem, s_credentials.certificate_pem);
-    CHECK_EQ(config.key_pem, s_credentials.key_pem);
-    CHECK_EQ(config.ca_pem, std::string(port::device_ca_pem()));
+    CHECK_EQ(std::string(config.certificate_pem), s_credentials.certificate_pem);
+    CHECK_EQ(std::string(config.key_pem), s_credentials.key_pem);
+    CHECK_EQ(std::string(config.ca_pem), std::string(port::device_ca_pem()));
+    // Pointers to the CA text and the identity, not copies (2.0.1).
+    CHECK(config.ca_pem == port::device_ca_pem());
     CHECK_EQ(config.keepalive_s, 30);
     CHECK_EQ(config.will_topic, std::string(kBase) + "events");
     CHECK_EQ(config.will_payload, std::string(R"({"type":"offline"})"));

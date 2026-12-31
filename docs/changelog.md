@@ -1,9 +1,34 @@
 # Changelog
 
-## Not released yet
+## 2.0.1 (2026-12-31)
 
+- **More free internal RAM.** 2.0.0 left the house number about 12 KB less
+  internal RAM than 1.3.1 (79.5 KB free a minute after start instead of
+  91.5 KB; lowest 39.9 KB instead of 46.4 KB). This gets 8 KB of it
+  back (87.6 KB free on the same board; `architecture.md`, Memory, has where
+  the rest goes):
+  - the device's manifest stays in flash; 2.0.0 copied it into RAM for as
+    long as the board ran (3.6 KB on the house number). Ports say what is in
+    flash with the new `System::is_read_only()` (ESP-IDF and Arduino:
+    `esp_ptr_in_drom`); the host keeps a copy, as before.
+  - the MQTT client points at the Device CA and the board's certificate and
+    key instead of keeping copies (1.5 KB). For ports: `MqttConfig`'s
+    `ca_pem`, `certificate_pem` and `key_pem` are now `const char *`
+    (zero-terminated, valid as long as the board runs).
+  - the ring buffer that serial provisioning's USB/UART driver brings in
+    keeps its interrupt functions in flash, not IRAM (2.9 KB):
+    `CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y` in `sdkconfig.defaults`
+    (ESP-IDF builds; Arduino's libraries come built). A board that runs an
+    I2C slave or continuous ADC interrupt from IRAM
+    (`CONFIG_I2C_ISR_IRAM_SAFE`, `CONFIG_ADC_CONTINUOUS_ISR_IRAM_SAFE`), or
+    wants `CONFIG_UART_ISR_IN_IRAM`, sets it back to `n`. Delete `sdkconfig`
+    after updating so the new default applies.
+  Nothing changes on the wire.
 - The repository moved to https://github.com/Sysmakerca/sysmaker-os and is
   public (the old address redirects). Docs and the library files point there.
+- `tools/publish_firmware.sh` uploads over SFTP as `sysmaker-fw`, an account
+  that can only add releases, instead of as root (README, "Uploading firmware
+  releases").
 
 ## 2.0.0 (2026-12-31)
 

@@ -60,3 +60,10 @@ CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n
 CONFIG_SYSMAKER_SERIAL_PROVISIONING=y
 CONFIG_MBEDTLS_X509_CREATE_C=y
 CONFIG_MBEDTLS_X509_CSR_WRITE_C=y
+
+# Serial provisioning's USB/UART driver brings in the ring buffer, whose
+# interrupt functions would take about 2.9 KB of internal RAM (IRAM). Those
+# interrupts don't run from IRAM, so the functions stay in flash. A board that
+# turns on CONFIG_I2C_ISR_IRAM_SAFE or CONFIG_ADC_CONTINUOUS_ISR_IRAM_SAFE (I2C
+# slave, continuous ADC) sets this back to n; CONFIG_UART_ISR_IN_IRAM needs that too.
+CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y

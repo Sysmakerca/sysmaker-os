@@ -128,3 +128,41 @@ the house number uses 83% of one.
 
 The ESP32-C6's Wi-Fi 6 and RISC-V code are larger: give C6 boards 8 MB of
 flash (`partitions/8MB.csv`).
+
+## Memory
+
+What an ESP32 runs short of is internal RAM. On the house number every block
+of 16 KB or less comes from it (`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`), and
+so do the TLS buffers and NimBLE; PSRAM only takes the larger blocks. On the
+S3, code placed in IRAM uses the same SRAM, so it leaves less free as well.
+Telemetry's `heap` is the free internal RAM, and `heap_min` the lowest it has
+been since the start.
+
+The house number on its board, two starts of each:
+
+| OS | Free 1 min after start | Free after 10 min | Lowest |
+| --- | --- | --- | --- |
+| 1.3.1 | 91.6 KB | 91.3 to 91.5 KB | 46.3 to 46.6 KB |
+| 2.0.0 | 79.6 KB | 79.5 KB | 39.8 to 39.9 KB |
+| 2.0.1 | 87.8 KB | 87.5 to 87.8 KB | 42.3 to 45.9 KB |
+
+Where 2.0.0's 12 KB went, and what 2.0.1 does about it:
+
+- The manifest was copied into RAM (3.6 KB). 2.0.1 keeps it in flash
+  (`System::is_read_only`).
+- The MQTT settings held copies of the Device CA and the board's certificate
+  and key (1.5 KB). 2.0.1 keeps pointers to them.
+- Serial provisioning's USB/UART driver brings in the ring buffer, whose
+  interrupt functions were in IRAM (2.9 KB). 2.0.1 keeps them in flash
+  (`CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH` in `sdkconfig.defaults`).
+- The rest, about 4 KB, is the port layer's cost: its objects' static data
+  (1.3 KB), about a dozen more mutexes (1.3 KB), the events queue and smaller
+  blocks.
+
+The `sysmaker` timer task (4 KB of stack) only starts when an OS timer is
+first needed, such as Wi-Fi's first retry, so free RAM drops by about 4.4 KB
+after the board's first Wi-Fi drop and stays there.
+
+For the core: keep a pointer, not a copy, to text that lasts as long as the
+board runs (flash, the identity), and start a task only when something needs
+it.

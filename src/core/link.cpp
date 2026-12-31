@@ -195,9 +195,9 @@ void publish_manifest()
     cJSON *message = cJSON_CreateObject();
     cJSON_AddStringToObject(message, "firmware", firmware().version.c_str());
     cJSON_AddStringToObject(message, "os", version());
-    const std::string &manifest = registry().manifest;
-    if (!manifest.empty()) {
-        cJSON_AddRawToObject(message, "manifest", manifest.c_str());  // checked when it was built in
+    const char *manifest = registry().manifest;
+    if (manifest[0] != '\0') {
+        cJSON_AddRawToObject(message, "manifest", manifest);  // checked when it was built in
     } else {
         cJSON_AddNullToObject(message, "manifest");
     }
@@ -635,10 +635,12 @@ void link_start()
 
     port::MqttConfig config;
     config.uri = options().mqtt_uri;
+    // Pointers, not copies: the identity is loaded once, before this, and
+    // kept until the board restarts.
     config.ca_pem = port::device_ca_pem();
     config.client_id = device.device_id;  // the broker uses the certificate's anyway
-    config.certificate_pem = device.mqtt_certificate;
-    config.key_pem = device.mqtt_key;
+    config.certificate_pem = device.mqtt_certificate.c_str();
+    config.key_pem = device.mqtt_key.c_str();
     config.keepalive_s = 30;  // the broker notices a vanished board within ~45 s
     config.will_topic = s_events_topic;
     config.will_payload = kLastWill;

@@ -16,6 +16,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_memory_utils.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -262,6 +263,9 @@ public:
     }
 
     void release(void *memory) override { heap_caps_free(memory); }
+
+    // The firmware's constants (the manifest the build embeds) are in flash.
+    bool is_read_only(const void *data) override { return esp_ptr_in_drom(data); }
 
 private:
 #if SOC_TEMP_SENSOR_SUPPORTED

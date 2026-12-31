@@ -255,7 +255,7 @@ private:
         ctx_ = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_min_proto_version(ctx_, TLS1_2_VERSION);
         X509_STORE *store = SSL_CTX_get_cert_store(ctx_);
-        BIO *ca = BIO_new_mem_buf(config_.ca_pem.data(), static_cast<int>(config_.ca_pem.size()));
+        BIO *ca = BIO_new_mem_buf(config_.ca_pem, -1);
         while (X509 *cert = PEM_read_bio_X509(ca, nullptr, nullptr, nullptr)) {
             X509_STORE_add_cert(store, cert);
             X509_free(cert);
@@ -264,10 +264,10 @@ private:
         ERR_clear_error();
         SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
 
-        BIO *cert_bio = BIO_new_mem_buf(config_.certificate_pem.data(), static_cast<int>(config_.certificate_pem.size()));
+        BIO *cert_bio = BIO_new_mem_buf(config_.certificate_pem, -1);
         X509 *cert = PEM_read_bio_X509(cert_bio, nullptr, nullptr, nullptr);
         BIO_free(cert_bio);
-        BIO *key_bio = BIO_new_mem_buf(config_.key_pem.data(), static_cast<int>(config_.key_pem.size()));
+        BIO *key_bio = BIO_new_mem_buf(config_.key_pem, -1);
         EVP_PKEY *key = PEM_read_bio_PrivateKey(key_bio, nullptr, nullptr, nullptr);
         BIO_free(key_bio);
         const bool identity = cert != nullptr && key != nullptr && SSL_CTX_use_certificate(ctx_, cert) == 1 &&

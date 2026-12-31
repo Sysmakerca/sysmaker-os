@@ -44,7 +44,13 @@ most:
 - **MQTT events.** Call `MqttEvents::on_client_task` once from the client's
   own task before anything else, deliver only whole messages to
   `on_message`, and call `on_published(id)` when the broker acknowledges a
-  QoS 1 message (the restart waits for it).
+  QoS 1 message (the restart waits for it). `MqttConfig`'s `ca_pem`,
+  `certificate_pem` and `key_pem` are pointers to zero-terminated text that
+  lasts as long as the board runs: keep the pointers, not copies (on a chip
+  a copy is RAM lost for good).
+- **Read-only data.** `System::is_read_only(p)` (optional) says whether `p` is
+  in the firmware's flash; the core then keeps a pointer to the device's
+  manifest instead of a copy in RAM. The default, false, is always safe.
 - **Storage.** Namespaces and keys are at most 15 characters; a missing key
   returns false and leaves the output alone. Values written with one type are
   read with the same type.

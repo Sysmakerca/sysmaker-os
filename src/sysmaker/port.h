@@ -105,6 +105,15 @@ public:
     // Memory for large buffers, PSRAM when there is some; free with release().
     virtual void *alloc_large(size_t size) = 0;
     virtual void release(void *memory) = 0;
+    // Whether `data` is in the firmware's read-only data (flash on a chip),
+    // which lasts as long as the board runs: the core then keeps a pointer to
+    // it instead of a copy in RAM (the device's manifest). False, the default,
+    // is always safe.
+    virtual bool is_read_only(const void *data)
+    {
+        (void)data;
+        return false;
+    }
 };
 
 // --- Log ------------------------------------------------------------------------
@@ -253,9 +262,13 @@ public:
 
 struct MqttConfig {
     std::string uri;
-    std::string ca_pem;
-    std::string certificate_pem;
-    std::string key_pem;
+    // The broker's CA and the board's certificate and key, PEM text ending in
+    // a zero. Not copies: they last as long as the board runs (the core passes
+    // the Device CA's text and the board's identity), so a port may keep the
+    // pointers for every reconnect.
+    const char *ca_pem = "";
+    const char *certificate_pem = "";
+    const char *key_pem = "";
     std::string client_id;
     int keepalive_s = 30;
     std::string will_topic;
