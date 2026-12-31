@@ -67,3 +67,8 @@ CONFIG_MBEDTLS_X509_CSR_WRITE_C=y
 # turns on CONFIG_I2C_ISR_IRAM_SAFE or CONFIG_ADC_CONTINUOUS_ISR_IRAM_SAFE (I2C
 # slave, continuous ADC) sets this back to n; CONFIG_UART_ISR_IN_IRAM needs that too.
 CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y
+
+# From the OS's sdkconfig.defaults.esp32s3 (this example is for the S3): TLS
+# takes memory the way malloc() does, so with PSRAM each connection's 16.7 KB
+# receive buffer goes there. Without PSRAM nothing changes.
+CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y

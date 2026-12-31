@@ -133,8 +133,9 @@ flash (`partitions/8MB.csv`).
 
 What an ESP32 runs short of is internal RAM. On the house number every block
 of 16 KB or less comes from it (`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL`), and
-so do the TLS buffers and NimBLE; PSRAM only takes the larger blocks. On the
-S3, code placed in IRAM uses the same SRAM, so it leaves less free as well.
+so does NimBLE; PSRAM takes the larger blocks, TLS's receive buffers among
+them (below). On the S3, code placed in IRAM uses the same SRAM, so it leaves
+less free as well.
 Telemetry's `heap` is the free internal RAM, and `heap_min` the lowest it has
 been since the start.
 
@@ -162,6 +163,43 @@ Where 2.0.0's 12 KB went, and what 2.0.1 does about it:
 The `sysmaker` timer task (4 KB of stack) only starts when an OS timer is
 first needed, such as Wi-Fi's first retry, so free RAM drops by about 4.4 KB
 after the board's first Wi-Fi drop and stays there.
+
+A firmware download needs the most. It runs its own TLS connection next to
+MQTT's, and each connection has a 16.7 KB receive buffer and a 4.4 KB send
+buffer. On top come the `ota` task (8 KB of stack), the HTTP client's buffers
+(6 KB) and the update's buffer (4 KB). On 2.0.0, with all of TLS in internal
+RAM, the house number had 30.7 to 32.3 KB free while downloading, and the
+lowest point varied a lot between downloads: 15.5 KB in one, 3.2 KB in another
+(1.3.1: 31.6 KB). 3.2 KB is a hair from running out.
+
+So on the S3 the OS has TLS take memory the way malloc() does
+(`CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC` in `sdkconfig.defaults.esp32s3`; ESP-IDF's
+default is internal RAM only). With PSRAM, the receive buffers, the only TLS
+blocks over 16 KB, go there; keys, session state and send buffers stay
+internal. That is about 16.7 KB more free with MQTT connected, and about 33 KB
+more at a download's lowest point (expected, not measured on the board yet):
+from the 3.2 KB worst case seen to about 45 KB with 2.0.1's fix.
+What lands in PSRAM is what the servers send: certificates, commands,
+firmware. With flash encryption on, the S3 encrypts PSRAM as well. Without
+PSRAM nothing changes, and the classic ESP32 stays internal, because its flash
+encryption doesn't cover PSRAM. A board that wants all of TLS internal sets
+`CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y`.
+
+Looked at and left out:
+
+- All of TLS in PSRAM (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`) would put the keys
+  and the handshake's maths there too, for about 10 to 20 KB more.
+- A smaller receive buffer (`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN`) breaks the
+  connection whenever a server sends a full 16 KB record: ESP-IDF's TLS client
+  never asks servers for smaller ones, and the setting is for MQTT too.
+- TLS buffers made only while in use (`CONFIG_MBEDTLS_DYNAMIC_BUFFER`) mostly
+  help an idle connection, and allocating and freeing 16 KB blocks all the time
+  can leave no room for the next one. It may be worth it on the C3 and C6,
+  which have no PSRAM.
+- The update's buffer in PSRAM: ESP-IDF writes flash from PSRAM 32 bytes at a
+  time, so the update gets slower, for 4 KB.
+- The `ota` task's stack in PSRAM: the task writes flash, and PSRAM can't be
+  read while flash is written.
 
 For the core: keep a pointer, not a copy, to text that lasts as long as the
 board runs (flash, the identity), and start a task only when something needs

@@ -1,2 +1,12 @@
 # SysMaker OS on the ESP32-S3 (ESP-IDF adds this file after sdkconfig.defaults
 # when the target is esp32s3). The baseline is made for it.
+
+# TLS (MQTT, firmware downloads) takes memory the way malloc() does, not all
+# from internal RAM. On a board with PSRAM, each connection's 16.7 KB receive
+# buffer (the only TLS block over CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL) goes to
+# PSRAM, and keys, session state and send buffers stay internal: about 16.7 KB
+# more internal RAM free with MQTT connected, 33 KB more during a download
+# (docs/architecture.md, Memory). Without PSRAM nothing changes. With flash
+# encryption on, the S3 encrypts PSRAM too. A board that wants all of TLS
+# internal sets CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y in its sdkconfig.defaults.
+CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y

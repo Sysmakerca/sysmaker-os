@@ -1,5 +1,18 @@
 # Changelog
 
+## Not released yet
+
+- **More free internal RAM during firmware downloads (ESP32-S3 with PSRAM).**
+  TLS now takes memory the way malloc() does
+  (`CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y` in `sdkconfig.defaults.esp32s3`), so
+  each connection's 16.7 KB receive buffer goes to PSRAM; keys, session state
+  and send buffers stay internal. Expected on the house number: about 16.7 KB
+  more free with MQTT connected, and about 33 KB more at a download's lowest
+  point, which got as low as 3.2 KB on 2.0.0. Without PSRAM, and on the other
+  chips, nothing changes. A board that wants all of TLS internal sets
+  `CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y`. Delete `sdkconfig` after updating so
+  the new default applies.
+
 ## 2.0.1 (2026-12-31)
 
 - **More free internal RAM.** 2.0.0 left the house number about 12 KB less
