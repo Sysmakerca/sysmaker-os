@@ -1,6 +1,6 @@
 {
   "name": "SysMakerOS",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "SysMaker OS: Wi-Fi setup, the SysMaker portal over MQTT, phone pairing over Bluetooth, firmware updates and crash reports for ESP32 devices.",
   "keywords": ["sysmaker", "iot", "mqtt", "esp32", "bluetooth", "ota"],
   "homepage": "https://docs.sysmakerca.com",

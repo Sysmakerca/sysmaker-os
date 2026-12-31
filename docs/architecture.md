@@ -146,6 +146,7 @@ The house number on its board, two starts of each:
 | 1.3.1 | 91.6 KB | 91.3 to 91.5 KB | 46.3 to 46.6 KB |
 | 2.0.0 | 79.6 KB | 79.5 KB | 39.8 to 39.9 KB |
 | 2.0.1 | 87.8 KB | 87.5 to 87.8 KB | 42.3 to 45.9 KB |
+| 2.0.2 | 105.2 KB | 105.0 to 105.2 KB | 59.9 KB |
 
 Where 2.0.0's 12 KB went, and what 2.0.1 does about it:
 
@@ -176,9 +177,10 @@ So on the S3 the OS has TLS take memory the way malloc() does
 (`CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC` in `sdkconfig.defaults.esp32s3`; ESP-IDF's
 default is internal RAM only). With PSRAM, the receive buffers, the only TLS
 blocks over 16 KB, go there; keys, session state and send buffers stay
-internal. That is about 16.7 KB more free with MQTT connected, and about 33 KB
-more at a download's lowest point (expected, not measured on the board yet):
-from the 3.2 KB worst case seen to about 45 KB with 2.0.1's fix.
+internal. On the house number that is 17.4 KB more free at rest (105.2 KB
+instead of 87.8 KB on 2.0.1), and a download's lowest point went from 15.0 to
+16.7 KB (2.0.1, two downloads; 2.0.0's worst seen was 3.2 KB) to 40.1 KB
+(2.0.2, one download).
 What lands in PSRAM is what the servers send: certificates, commands,
 firmware. With flash encryption on, the S3 encrypts PSRAM as well. Without
 PSRAM nothing changes, and the classic ESP32 stays internal, because its flash
