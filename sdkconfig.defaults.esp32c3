@@ -1,0 +1,3 @@
+# SysMaker OS on the ESP32-C3 (ESP-IDF adds this file after sdkconfig.defaults
+# when the target is esp32c3). The baseline fits as it is: 4 MB flash, NimBLE,
+# the USB port as the second console (serial provisioning listens there too).

@@ -1,0 +1,24 @@
+{
+  "name": "SysMakerOS",
+  "version": "2.0.0",
+  "description": "SysMaker OS: Wi-Fi setup, the SysMaker portal over MQTT, phone pairing over Bluetooth, firmware updates and crash reports for ESP32 devices.",
+  "keywords": ["sysmaker", "iot", "mqtt", "esp32", "bluetooth", "ota"],
+  "homepage": "https://docs.sysmakerca.com",
+  "license": "Apache-2.0",
+  "frameworks": ["arduino", "espidf"],
+  "platforms": ["espressif32"],
+  "headers": ["SysMakerOS.h", "sysmaker/sysmaker.h"],
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src",
+    "srcFilter": ["+<SysMakerOS.h>", "+<sysmaker/>", "+<core/>", "+<port_esp/>", "+<port_arduino/>"],
+    "libLDFMode": "chain+"
+  },
+  "export": {
+    "include": ["src", "examples/Lamp", "examples/pio-*", "partitions", "docs", "library.json", "library.properties",
+                "LICENSE", "NOTICE", "README.md", "VERSION"]
+  },
+  "examples": [
+    {"name": "Lamp", "base": "examples/Lamp", "files": ["Lamp.ino", "partitions.csv"]}
+  ]
+}

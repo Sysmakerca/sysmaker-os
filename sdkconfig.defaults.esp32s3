@@ -1,0 +1,2 @@
+# SysMaker OS on the ESP32-S3 (ESP-IDF adds this file after sdkconfig.defaults
+# when the target is esp32s3). The baseline is made for it.

@@ -10,7 +10,7 @@ set_property(GLOBAL PROPERTY SYSMAKER_OS_COMPONENT_DIR "${CMAKE_CURRENT_LIST_DIR
 # idf_component_register(), e.g. in main/CMakeLists.txt:
 #   sysmaker_manifest(manifest.json)
 # manifest.py checks it and minifies it at build time; a manifest that isn't
-# JSON, or isn't version 1, or is larger than 16 KB stops the build. The
+# JSON, or isn't format 1 or 2, or is larger than 16 KB stops the build. The
 # device then hands it to the OS:
 #   extern const char kManifest[] asm("_binary_sysmaker_manifest_json_start");
 #   app.manifest = kManifest;

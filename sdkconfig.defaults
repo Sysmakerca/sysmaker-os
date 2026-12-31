@@ -3,7 +3,8 @@
 # names, GPIOs, ...), so its settings win.
 CONFIG_IDF_TARGET="esp32s3"
 
-# Flash: the OS partition table is for 4 MB.
+# Flash: the OS partition table is for 4 MB (partitions/8MB.csv and
+# partitions/16MB.csv for larger flash; the device sets both lines).
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 
 # Partitions: two OTA app slots, factory data, core dump (partitions.csv; the
@@ -53,3 +54,9 @@ CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
 CONFIG_BT_CTRL_BLE_SCAN=n
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
 CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n
+
+# Serial provisioning (docs/serial-provisioning.md) writes a certificate
+# request; the component's Kconfig turns these on as well.
+CONFIG_SYSMAKER_SERIAL_PROVISIONING=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CSR_WRITE_C=y

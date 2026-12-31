@@ -1,0 +1,15 @@
+SysMaker OS
+Copyright 2026 The SysMaker OS authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository includes:
+
+  cJSON (ports/host/third_party/cjson), used only by the host port
+  (tests and the simulator). Copyright (c) 2009-2017 Dave Gamble and cJSON
+  contributors. MIT licence: ports/host/third_party/cjson/LICENSE.
+
+Builds also use, without including them here: ESP-IDF and its components
+(Apache-2.0), espressif/mqtt, espressif/cjson and espressif/mdns from the
+ESP Component Registry, Arduino-ESP32 (LGPL-2.1) for the Arduino library,
+and OpenSSL (Apache-2.0) for the host port. Each keeps its own licence.

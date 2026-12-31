@@ -1,0 +1,62 @@
+# SysMaker OS's settings: the OS's sdkconfig.defaults without the target and the
+# partition table's path (PlatformIO sets both from platformio.ini).
+# SysMaker OS baseline. A device project lists this file first in
+# SDKCONFIG_DEFAULTS and its own sdkconfig.defaults after it (board: PSRAM,
+# names, GPIOs, ...), so its settings win.
+
+# Flash: the OS partition table is for 4 MB (partitions/8MB.csv and
+# partitions/16MB.csv for larger flash; the device sets both lines).
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Partitions: two OTA app slots, factory data, core dump (partitions.csv; the
+# path is from the device project, with this repository as sysmaker-os/).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# OTA: new firmware has to confirm it works (net.cpp), otherwise the
+# bootloader goes back to the previous one on the next reset.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# The setup portal holds sockets for DNS plus several HTTP clients.
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# Crash reports (crash_report.cpp): a core dump (ELF) in the coredump
+# partition, with the full SHA-256 of the build's ELF so the portal finds it.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_APP_RETRIEVE_LEN_ELF_SHA=64
+
+# Events raised while offline wait in the MQTT outbox; the default throws them
+# away after 30 s, so keep them a day.
+CONFIG_MQTT_USE_CUSTOM_CONFIG=y
+CONFIG_MQTT_OUTBOX_EXPIRED_TIMEOUT_MS=86400000
+
+# The Wi-Fi event handlers raise events (cJSON) and the debug log formats lines.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+
+# The debug log's "debug" and "verbose" levels need those lines compiled in
+# (the default level stays info).
+CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE=y
+
+# Bluetooth (bluetooth.cpp): NimBLE as a peripheral only (no scanning, no
+# central role), LE Secure Connections only, bonds kept in NVS.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_SM_LEGACY=n
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_MAX_BONDS=8
+CONFIG_BT_NIMBLE_MAX_CCCDS=16
+# Commands run on the host task (the device's command hook, NVS, cJSON).
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
+# Smaller: legacy advertising only (no BLE 5 features), no scanning in the
+# controller, fewer log strings.
+CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n
+CONFIG_BT_CTRL_BLE_SCAN=n
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n
+
+# Serial provisioning (docs/serial-provisioning.md) writes a certificate
+# request; the component's Kconfig turns these on as well.
+CONFIG_SYSMAKER_SERIAL_PROVISIONING=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CSR_WRITE_C=y

@@ -1,0 +1,130 @@
+# How SysMaker OS works
+
+SysMaker OS 2 is a portable core with small ports. The core is plain C++17:
+no ESP-IDF, FreeRTOS or Arduino type appears in it or in the public API. It
+reaches the board only through the port interfaces in `src/sysmaker/port.h`.
+
+```
+  the device's code (main.cpp, a sketch)
+        │  sysmaker/sysmaker.h: os.h, settings.h, hw.h, json.h
+  ┌─────▼──────────────────────────────────────────────────────────┐
+  │ src/core: the portable core                                     │
+  │  runtime · link (MQTT) · commands · events · telemetry · state  │
+  │  debug log · OTA · claims · setup page and API · Bluetooth's    │
+  │  protocol · serial provisioning · settings · hardware layer     │
+  └─────┬──────────────────────────────────────────────────────────┘
+        │  sysmaker/port.h: System, Log, Storage, Wifi, Mqtt, Http,
+        │  Ota, Crypto, Crash, Ble, Serial; port::hardware::*
+  ┌─────▼─────────┬──────────────────────┬─────────────────────────┐
+  │ src/port_esp  │ src/port_esp +       │ ports/host              │
+  │ ESP-IDF 6.1   │ src/port_arduino     │ Linux, macOS            │
+  │               │ Arduino-ESP32 4.x    │ (tests, simulator)      │
+  └───────────────┴──────────────────────┴─────────────────────────┘
+```
+
+## The core's parts
+
+One file each in `src/core/` (`internal.h` lists what they give each other):
+
+| File | What |
+| --- | --- |
+| `runtime.cpp` | `start()`, the device's handlers and options, the log, the clock |
+| `timers.cpp` | the OS's timer task (`sysmaker`) and the device's (`app`) |
+| `events.cpp` | the event queue, and events kept over a restart |
+| `debug_log.cpp` | log lines to the portal's debug log (60 a minute at most) |
+| `identity.cpp` | the factory data: device ID, certificate, the factory network |
+| `board_config.cpp` | what the portal set with `cmd/config` (telemetry, debug, Bluetooth) |
+| `commands.cpp` | every command's one path, whatever brought it |
+| `link.cpp` | the MQTT broker: topics, online, manifest, state, telemetry, health, restarts |
+| `net.cpp` | Wi-Fi, setup mode, the BOOT button |
+| `portal.cpp`, `web.cpp`, `dns.cpp` | the setup page and its JSON API, the status page, the captive DNS |
+| `ota.cpp` | firmware updates (`cmd/firmware`) |
+| `claim.cpp` | signing a claim nonce with the board's key |
+| `crash.cpp` | crash reports, from the port's core dump |
+| `bluetooth.cpp` | paired phones: the GATT service, the pairing window, setup over Bluetooth |
+| `provision.cpp` | serial provisioning (`serial-provisioning.md`) |
+| `settings.cpp`, `hw.cpp`, `json.cpp` | `Settings`, the hardware layer, `Json` (cJSON inside) |
+| `device_ca.cpp` | the SysMaker Device CA, the only CA the board trusts for the broker |
+
+## Tasks
+
+The core starts these through `System::start_task` (stack bytes, priority):
+
+| Task | Stack | Priority | What |
+| --- | --- | --- | --- |
+| `sysmaker` | 4096 | 5 | the OS's timers (setup mode's timeout, Bluetooth's windows, ...) |
+| `app` | 6144 | 3 | the device's timers and buttons (`timer::every`, `hw::Button`) |
+| `mqtt_link` | 5120 | 4 | events, state, telemetry, the minute's health checks, the crash report |
+| `debug_log` | 4096 | 2 | sends queued debug lines |
+| `ota` | 8192 | 5 | while an update downloads |
+| `restart` | 4096 | 6 | a deliberate restart: `offline.restart`, then a clean disconnect |
+| `provision` | 8192 | 2 | serial provisioning, on a board without its credentials |
+| `reset_btn` | 3072 | 2 | the BOOT button (5 s: forget Wi-Fi; short: pairing) |
+
+The ports add their own: the MQTT client's task (6144 bytes on ESP-IDF; it
+runs the commands), the HTTP server's, NimBLE's host task, the captive DNS.
+A command handler runs on the task its command came in on (the MQTT client's
+or the Bluetooth host's): quick work only, or `timer::after(0, ...)`.
+
+## Start-up
+
+`sysmaker::start(device)`: debug log and events first (so every line can
+reach the portal later), `System::init` (NVS, the network stack), the factory
+data, the portal's last settings, the last crash, serial provisioning (only
+without credentials), the device's `start`, Bluetooth, then the network. With
+a saved network the board joins it (up to about a minute), else it opens
+setup mode. Once it has an address: SNTP, mDNS, the status page, then the
+MQTT link, which reconnects by itself from then on.
+
+On every connect the board sends, in order: its manifest (retained), the
+`online` event, its state (retained), on the first connect after a boot
+`boot.<reason>` and the events kept over the restart, then any crash report.
+
+## What the ports do
+
+| Interface | ESP-IDF | Arduino-ESP32 | Host |
+| --- | --- | --- | --- |
+| System | FreeRTOS tasks, esp_timer, esp_restart | the same | threads, exec() to restart |
+| Log | esp_log (its vprintf hook feeds the debug log) | esp_log_write through Arduino's console | stdout |
+| Storage | NVS (`nvs`, factory data in `fctry`) | the same | a JSON file |
+| Wifi | esp_wifi, esp_netif, SNTP, mDNS, the captive DNS | the same (don't use Arduino's `WiFi` too) | none: the computer's network |
+| Mqtt | esp-mqtt (mutual TLS) | the same | its own MQTT 3.1.1 client over OpenSSL |
+| Http | esp_http_server | the same | a small HTTP/1.1 server |
+| Ota | esp_https_ota, rollback | the same | none |
+| Crypto | PSA / mbedTLS 4 | the same | OpenSSL 3 |
+| Crash | the core dump partition (and the panic handler, for the time) | the core dump, no time | none |
+| Ble | NimBLE | NimBLE (S3, C3, C6); none on the classic ESP32 (Bluedroid) | none |
+| Serial | the console's UART and USB-Serial-JTAG | `Serial` | a pseudo-terminal (`--serial`) |
+| hardware | gpio, LEDC, ADC oneshot, I2C master, RMT | pinMode, ledcAttach, analogReadMilliVolts, Wire, rmtWrite | simulated pins |
+
+The hardware layer is free functions (`port::hardware::*`), not an
+interface: the linker then keeps only the drivers a firmware uses.
+
+## The wire
+
+2.0 sends exactly what 1.3.1 sends: the same topics, payloads, QoS and
+retain flags, last will (`{"type":"offline"}`), keepalive (30 s), outbox
+(32 KB), reconnect delay (10 s), GATT service and characteristics, ATT
+errors, setup API, claim signature and factory data layout. The README has
+the contract; the host tests check the parts a fake broker can see.
+
+## Size
+
+The house number (ESP32-S3) on 1.3.1: 1,570,448 bytes; on 2.0.0: 1,640,656
+(+70,208, about 4.5%). Serial provisioning is most of it (UART and
+USB-Serial-JTAG drivers, certificate requests: about 27 KB; off with
+`CONFIG_SYSMAKER_SERIAL_PROVISIONING=n`); the rest is the port layer and the
+compatibility layer. The 4 MB layout's app slots are 1,966,080 bytes each:
+the house number uses 83% of one.
+
+`examples/blank` (ESP-IDF 6.1.1):
+
+| Chip | Bytes | Of the app slot |
+| --- | --- | --- |
+| ESP32-S3 | 1,531,248 | 78% |
+| ESP32 | 1,548,080 | 79% |
+| ESP32-C3 | 1,656,720 | 84% |
+| ESP32-C6 | 1,917,744 | 98% |
+
+The ESP32-C6's Wi-Fi 6 and RISC-V code are larger: give C6 boards 8 MB of
+flash (`partitions/8MB.csv`).

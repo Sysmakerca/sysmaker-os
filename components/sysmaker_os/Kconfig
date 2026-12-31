@@ -57,4 +57,16 @@ menu "SysMaker OS"
             on the board. The portal counts a board as silent after
             max(3 min, 2.5 x its telemetry interval).
 
+    config SYSMAKER_SERIAL_PROVISIONING
+        bool "Serial provisioning"
+        default y
+        select MBEDTLS_X509_CREATE_C
+        select MBEDTLS_X509_CSR_WRITE_C
+        help
+            A board without its factory data (device ID and MQTT certificate)
+            listens on the serial port for a provisioning tool: it makes its own
+            key and certificate request, and stores the certificate it gets
+            back (docs/serial-provisioning.md). Needs mbedTLS's certificate
+            request writer (a few KB).
+
 endmenu

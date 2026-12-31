@@ -10,5 +10,5 @@ ota_1,    app,  ota_1,    0x200000, 0x1E0000
 # tools/provision.sh. The firmware only reads it, and erasing Wi-Fi doesn't touch it.
 fctry,    data, nvs,      0x3E0000, 0x6000
 # The last crash's core dump (ELF), until its report reaches the portal
-# (main/crash_report.cpp). The rest of the flash: 104 KB.
+# (SysMaker OS's crash reports). The rest of the flash: 104 KB.
 coredump, data, coredump, 0x3E6000, 0x1A000

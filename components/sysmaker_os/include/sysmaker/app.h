@@ -8,11 +8,17 @@
 // Bluetooth, installs the firmware the portal sends, and serves the board's
 // status page.
 //
+// SysMaker OS 1.x's device API, kept in 2.0 so 1.x devices build unchanged
+// (ESP-IDF only). New code uses sysmaker/sysmaker.h (Device, on_command,
+// state::set, telemetry::add, events::raise, the hardware layer), which has no
+// ESP-IDF or cJSON types and works on every port. Both can be mixed: App's
+// hooks are registered through the new API.
+//
 // A device's firmware fills an App with its hooks and calls sysmaker::start()
 // from app_main. Every hook is optional. To tell the portal something, it uses
 // event_raise() (sysmaker/events.h); for its own debug readings,
 // debug_report() (sysmaker/debug_log.h); when its state changes,
-// state_changed() (below).
+// state_changed() (sysmaker/os.h).
 
 #include <string>
 #include <string_view>
@@ -20,6 +26,7 @@
 #include <vector>
 
 #include "cJSON.h"
+#include "sysmaker/os.h"
 
 namespace sysmaker {
 
@@ -81,20 +88,12 @@ struct App {
 };
 
 // Starts SysMaker OS with the device's hooks. Call once, from app_main; it
-// returns once everything runs. `app` must stay alive (make it static).
+// returns once everything runs. `app` must stay alive (make it static). The
+// OS's settings (hostname, setup network, ...) come from menuconfig, as in 1.x.
+// version() and state_changed() are in sysmaker/os.h.
 void start(const App &app);
 
 // The device's hooks (an empty App before start()).
 const App &app();
-
-// The SysMaker OS version, e.g. "1.1.0".
-const char *version();
-
-// Call when what the status hook reports has changed. The OS then publishes
-// the status hook's JSON object, plus "ts", on the retained topic
-// sysmaker/<code>/<id>/state (QoS 1; also after every connect, right after the
-// online event), and notifies the phones connected over Bluetooth. Safe from
-// any task; it never waits on the network.
-void state_changed();
 
 }  // namespace sysmaker

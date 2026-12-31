@@ -1,0 +1,48 @@
+# SysMaker OS's checks on every push and pull request: the host port's unit
+# tests (plain, then with AddressSanitizer and UBSan), and the blank example
+# built with ESP-IDF v6.1.1 for every chip the OS supports.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    name: Host tests${{ matrix.sanitize == '1' && ' (sanitizers)' || '' }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ['0', '1']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the compiler, CMake, Ninja and OpenSSL
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ cmake ninja-build libssl-dev
+      - name: Build and run the tests
+        env:
+          SANITIZE: ${{ matrix.sanitize }}
+        run: ports/host/run_tests.sh
+
+  esp-idf:
+    name: ESP-IDF ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v6.1.1
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [esp32s3, esp32, esp32c3, esp32c6]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build examples/blank
+        shell: bash
+        working-directory: examples/blank
+        run: |
+          . "$IDF_PATH/export.sh" >/dev/null
+          idf.py -B "build-${{ matrix.target }}" -DIDF_TARGET=${{ matrix.target }} \
+                 -DSDKCONFIG="build-${{ matrix.target }}/sdkconfig" build
+          ls -l "build-${{ matrix.target }}"/*.bin

@@ -1,0 +1,16 @@
+# 8 MB flash: two equal app slots (3.875 MB each) so OTA can write the new
+# firmware into the slot that isn't running, then switch over (and roll back
+# if it fails to start). Use it with, in the device's sdkconfig.defaults:
+#   CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+#   CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="sysmaker-os/partitions/8MB.csv"
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x6000
+otadata,  data, ota,      0xf000,   0x2000
+phy_init, data, phy,      0x11000,  0x1000
+ota_0,    app,  ota_0,    0x20000,  0x3E0000
+ota_1,    app,  ota_1,    0x400000, 0x3E0000
+# Factory data (device ID, hardware revision, MQTT certificate), written once
+# per board by serial provisioning or tools/provision.sh.
+fctry,    data, nvs,      0x7E0000, 0x6000
+# The last crash's core dump (ELF), until its report reaches the portal.
+coredump, data, coredump, 0x7E6000, 0x1A000

@@ -1,0 +1,29 @@
+# The API reference: run `doxygen docs/Doxyfile` from the repository's top
+# folder; it writes docs/api/html (not kept in git). Settings left out keep
+# Doxygen's defaults.
+PROJECT_NAME           = "SysMaker OS"
+PROJECT_BRIEF          = "Firmware for SysMaker devices: Wi-Fi, the cloud, updates, the app"
+PROJECT_NUMBER         = 2.0.0
+OUTPUT_DIRECTORY       = docs/api
+INPUT                  = src/sysmaker src/SysMakerOS.h docs/api.md
+FILE_PATTERNS          = *.h
+USE_MDFILE_AS_MAINPAGE = docs/api.md
+RECURSIVE              = NO
+EXTRACT_ALL            = YES
+EXTRACT_STATIC         = YES
+HIDE_UNDOC_RELATIONS   = YES
+JAVADOC_AUTOBRIEF      = YES
+QT_AUTOBRIEF           = YES
+MARKDOWN_SUPPORT       = YES
+BUILTIN_STL_SUPPORT    = YES
+SOURCE_BROWSER         = YES
+STRIP_FROM_PATH        = src
+STRIP_FROM_INC_PATH    = src
+FULL_PATH_NAMES        = YES
+GENERATE_HTML          = YES
+GENERATE_LATEX         = NO
+GENERATE_TREEVIEW      = YES
+HTML_COLORSTYLE        = AUTO_LIGHT
+WARN_IF_UNDOCUMENTED   = NO
+WARN_NO_PARAMDOC       = NO
+QUIET                  = YES

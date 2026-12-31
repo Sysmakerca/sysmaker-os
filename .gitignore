@@ -80,3 +80,13 @@ Desktop.ini
 # Backups of sdkconfig made while changing it (sdkconfig.defaults is the source)
 sdkconfig.*
 !sdkconfig.defaults
+# Each chip's own defaults (sdkconfig.defaults.esp32c3 …)
+!sdkconfig.defaults.*
+
+# Builds for one chip (idf.py -B build-esp32c3), the host port's
+# (build-host, build-host-sanitize), the simulator's saved state, PlatformIO
+build-*/
+sysmaker-sim.json
+.pio/
+# Doxygen's output (docs/Doxyfile)
+docs/api/

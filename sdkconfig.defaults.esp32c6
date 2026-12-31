@@ -1,0 +1,4 @@
+# SysMaker OS on the ESP32-C6 (ESP-IDF adds this file after sdkconfig.defaults
+# when the target is esp32c6). The baseline fits as it is: 4 MB flash, NimBLE,
+# the USB port as the second console (serial provisioning listens there too).
+# Wi-Fi 6 works with the same station code; Thread and Zigbee aren't used.

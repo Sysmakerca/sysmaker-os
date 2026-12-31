@@ -1,4 +1,4 @@
-# SysMaker OS (ESP32-S3)
+# SysMaker OS
 
 The part of every SysMaker device's firmware that isn't the device:
 
@@ -15,6 +15,16 @@ The part of every SysMaker device's firmware that isn't the device:
 - **Firmware updates** the portal sends (`cmd/firmware`), checked and rolled
   back if the new firmware doesn't come up.
 - **The board's status page** at `http://<hostname>.local`.
+- **Serial provisioning**: a new board makes its own key and gets its
+  certificate over USB serial (`docs/serial-provisioning.md`).
+- **A hardware layer and settings** for the device's own code: pins, PWM,
+  analog input, I2C, LED strips, buttons, and values kept over restarts.
+
+From 2.0 the OS is a portable core in plain C++17 with small ports: ESP-IDF
+6.1 (ESP32-S3, ESP32, ESP32-C3, ESP32-C6), Arduino-ESP32 4.x, PlatformIO, and
+the host (Linux or macOS: unit tests and a simulator). A product's code is the
+same on all of them (`docs/api.md`); `docs/architecture.md` says how it fits
+together and `docs/porting.md` how to add a port.
 
 A device's own firmware (LEDs, sensors, ...) lives in its own repository, with
 this one as a git submodule pinned to a release tag. A new SysMaker OS release
@@ -25,13 +35,23 @@ publishes a firmware release; the portal then rolls it out like any other.
 
 | Path | What |
 | --- | --- |
-| `components/sysmaker_os/` | The ESP-IDF component: `include/sysmaker/` is what a device uses (`app.h`, `events.h`, `debug_log.h`), `src/` the rest |
-| `components/sysmaker_os/project_include.cmake` | `sysmaker_manifest(file)` for a device's `main/CMakeLists.txt`; `manifest.py` checks and minifies the file |
-| `partitions.csv` | 4 MB: NVS, two OTA app slots, factory data, core dump |
-| `sdkconfig.defaults` | The OS baseline (rollback, core dump, MQTT outbox, log levels, Bluetooth, ...) |
+| `src/sysmaker/` | The public API, what a device uses: `sysmaker.h` (all of it), `os.h`, `settings.h`, `hw.h`, `json.h`; `port.h` is the ports' interfaces |
+| `src/core/` | The portable core: topics, commands, state, events, telemetry, the debug log, firmware updates, claims, setup, Bluetooth's protocol, serial provisioning |
+| `src/port_esp/` | The ESP-IDF port (also used by Arduino-ESP32) |
+| `src/port_arduino/` | What Arduino-ESP32 does differently: the hardware layer and the serial line |
+| `src/SysMakerOS.h` | Arduino's include |
+| `ports/host/` | The host port, its unit tests (`run_tests.sh`) and the simulator (`simulator/`) |
+| `components/sysmaker_os/` | The ESP-IDF component: builds `src/` for ESP-IDF; `include/sysmaker/app.h`, `events.h`, `debug_log.h` are 1.x's API, kept working |
+| `components/sysmaker_os/project_include.cmake` | `sysmaker_manifest(file)` for a device's `main/CMakeLists.txt`; `manifest.py` checks and minifies the file (`--header` for Arduino and the host) |
+| `partitions.csv`, `partitions/` | 4 MB (also `partitions/4MB.csv`): NVS, two OTA app slots, factory data, core dump; `8MB.csv` and `16MB.csv` for larger flash |
+| `sdkconfig.defaults`, `sdkconfig.defaults.<chip>` | The OS baseline (rollback, core dump, MQTT outbox, log levels, Bluetooth, ...), and each chip's own |
 | `tools/provision.sh` | Factory programming: an ID from the portal, firmware, factory data, optional factory Wi-Fi |
+| `tools/serial_provision.py` | Serial provisioning by hand or with a test CA (`docs/serial-provisioning.md`) |
 | `tools/publish_firmware.sh` | Builds a device's firmware, publishes and registers the release, uploads its ELF |
-| `examples/blank/` | The smallest device; also the template for a new one |
+| `examples/blank/` | The smallest ESP-IDF device (on the 1.x API); also the template for a new one |
+| `examples/Lamp/` | An Arduino sketch on the 2.0 API; `examples/pio-arduino` and `examples/pio-espidf` build with PlatformIO |
+| `library.properties`, `library.json` | The Arduino library and the PlatformIO library (Arduino and ESP-IDF) |
+| `docs/` | Architecture, API, porting guide, Arduino, simulator, serial provisioning, changelog, cheatsheet; `Doxyfile` for the API reference |
 | `VERSION` | This release, reported by boards as `os` in their online event |
 
 ## A device repository
@@ -39,7 +59,7 @@ publishes a firmware release; the portal then rolls it out like any other.
 ```
 my-device/
   sysmaker-os/          this repository, as a submodule at a tag (vX.Y.Z)
-  main/                 the device: main.cpp fills a sysmaker::App and calls sysmaker::start()
+  main/                 the device: main.cpp fills a sysmaker::Device and calls sysmaker::start()
   main/manifest.json    what it does, for the portal and the app (below)
   CMakeLists.txt        adds sysmaker-os/components and both sdkconfig.defaults
   sdkconfig.defaults    the board: PSRAM, names (CONFIG_NET_HOSTNAME, ...), GPIOs
@@ -53,7 +73,7 @@ To start one: copy `examples/blank` into a new repository, then
 
 ```sh
 git submodule add ../ESP32S3-Sysmaker-OS.git sysmaker-os   # relative to the device repo's URL
-git -C sysmaker-os checkout v1.2.0
+git -C sysmaker-os checkout v2.0.0
 ```
 
 In `CMakeLists.txt` use `sysmaker-os/components` and
@@ -72,33 +92,57 @@ The defaults only fill options a `sdkconfig` doesn't have yet, so after
 changing them (or moving to an OS release that does) delete `sdkconfig` and
 build again.
 
-### The hooks (`sysmaker/app.h`)
+### The API (`sysmaker/sysmaker.h`)
 
-Every hook is optional:
+`docs/api.md` walks through it; in short:
 
-- `name`: for the status page, setup page and mDNS;
-- `start()`: the device's drivers and tasks, before Bluetooth and the network start;
-- `command(name, payload, retained)`: any command the OS doesn't handle, from
-  the portal (`cmd/<name>`) or a paired phone; the same path for both, and the
-  same JSON payload;
-- `identify()`: the `identify` command, and a short BOOT press (pairing opens);
-- `status(data)`: the device's state, in every online event and on its own as
-  the board's state (below);
-- `telemetry_fields` + `telemetry(t, wanted)`: its own telemetry fields, offered
-  to the portal next to the OS's;
-- `page(rows)`: rows on the status page;
-- `manifest`: the device's manifest (below), sent to the portal on every connect.
+```cpp
+#include <sysmaker/sysmaker.h>   // Arduino: #include <SysMakerOS.h>
 
-When what `status` reports changes, the device calls `sysmaker::state_changed()`:
-the OS publishes the status JSON plus `"ts"` on the retained `state` topic and
-notifies the paired phones. It does so after every connect too, right after the
-online event.
+extern "C" void app_main(void)   // Arduino: setup()
+{
+    sysmaker::on_command("beep", [](const sysmaker::Command &command) {
+        beep(command.json()["times"].as_int(1));
+        return true;                       // false: the device doesn't know it
+    });
+    sysmaker::on_identify([] { blink(); });
+    sysmaker::telemetry::add("lux", [] { return sysmaker::Json(read_lux()); });
 
-To report something, `event_raise("code", "message", data)` (`sysmaker/events.h`):
-the portal adds codes it doesn't know as new message types, rated info, for an
-admin to name and rate. For readings in the debug log, `debug_report(...)`
-(`sysmaker/debug_log.h`). `restart_board(reason)` is the only way to restart on
-purpose (it tells the portal first).
+    static sysmaker::Device device;
+    device.name = "My sensor";
+    device.manifest = kManifest;           // main/manifest.json, below
+    device.start = [] { start_drivers(); };
+    sysmaker::start(device);
+}
+```
+
+- `on_command(name, handler)`, `on_other_commands(handler)`: commands the OS
+  doesn't handle, from the portal (`cmd/<name>`), a paired phone or the device
+  itself (`run_command`); the same path and the same JSON payload for all;
+  `Command::source` tells them apart.
+- `on_identify(fn)`: the `identify` command, and a short BOOT press (pairing opens).
+- `state::set(key, value)`, `state::on_report(fill)`, `state::changed()`: the
+  device's state, on the retained `state` topic after every connect and every
+  change, in every online event, and to paired phones.
+- `events::raise(code, message, data)`: the portal adds codes it doesn't know
+  as new message types, rated info, for an admin to name and rate.
+  `events::raise_after_restart` keeps one over a restart.
+- `telemetry::add(field, read)`: the device's own telemetry fields (numbers,
+  booleans or strings), sent next to the OS's when the portal asks for them.
+- `sysmaker::Settings`: values kept over restarts (an NVS namespace each).
+- `sysmaker::hw`: `gpio`, `Pwm`, `adc`, `I2c`, `LedStrip`, `Button`.
+- `log::info(tag, ...)` & co.: the serial port and, at the level the portal
+  sets, the portal's debug log; `log::report` for readings.
+- `timer::every(ms, fn)`, `timer::after(ms, fn)`: on the app task, one at a time.
+- `restart(reason)` is the only way to restart on purpose: online, the board
+  first tells the portal (`offline.restart`) and disconnects cleanly.
+
+1.x's hooks (`sysmaker/app.h`: `sysmaker::App` with `command`, `status`,
+`telemetry_fields`/`telemetry`, `page`, ...; `event_raise` in
+`sysmaker/events.h`; `debug_report` in `sysmaker/debug_log.h`) still work on
+ESP-IDF, through a thin layer over the API (`components/sysmaker_os/compat/`),
+so a 1.x device builds unchanged. 1.x's `restart_board()` was never public:
+use `sysmaker::restart(reason)`.
 
 ### The manifest
 
@@ -126,25 +170,44 @@ nothing about a product that the manifest doesn't say. In short:
   commands only, `max_bytes`).
 - `state`: each key the board reports, `{"command": "<name>"}` when it is
   that command's fields as applied, else with its own `fields`.
+- A command's `group` is where the app and the console show it: `user`,
+  `configure`, `maintenance` or `debug` (default: `user` for a customer
+  command, `configure` for a maker one).
+- A command's `confirm` is a question (up to 200 characters) the app and the
+  console ask before sending it, e.g. `"Forget every paired phone?"`.
+- Field type `colors`: a list of up to `max_items` (default 8, at most 16)
+  `#rrggbb` colours; an empty list means the board's own.
+- A field with `"when": {"field": "pattern", "in": ["solid", "rainbow"]}` is
+  shown (in the app and the console) only while that other field of the same
+  command, an enum or a boolean, has one of those values; it is sent either way.
 - Names are lowercase, digits and `_`, up to 30; the OS's own commands
   (`restart`, `identify`, `crash`, `bluetooth_forget`, `firmware`, `config`)
   and telemetry can't be declared again.
+- Format 2 (`"manifest": 2`, from 2.0) adds shared `enums`, translations, units,
+  typed `events` and readings, and `definition` (the product definition
+  version the firmware was made from); the platform's `docs/messages-v2.md`
+  has it. The wire doesn't change: commands, state, telemetry and events keep
+  their topics and shapes.
 
 The full rules are the platform's `app/Manifests/ManifestSchema.php`; an
 invalid manifest is kept, its problems show on the device's page, and the
 board gets only the OS's commands until a firmware sends a valid one.
 `sysmaker_manifest(manifest.json)` in `main/CMakeLists.txt` checks that it is
-a v1 JSON object of at most 16 KB, minifies it and builds it in; `main.cpp`
-hands it to the OS:
+a JSON object of format 1 or 2 of at most 16 KB (in format 2 also its keys and
+the OS's reserved names; a `"$schema"` hint is dropped), minifies it and
+builds it in; `main.cpp` hands it to the OS:
 
 ```cpp
 extern const char kManifest[] asm("_binary_sysmaker_manifest_json_start");
 // ...
-app.manifest = kManifest;
+device.manifest = kManifest;
 ```
 
-A device without one (`app.manifest` unset) sends `null`, and the portal uses
-its product's manifest, if it has one.
+Arduino, PlatformIO and the host have no such build step: `python3
+sysmaker-os/components/sysmaker_os/manifest.py main/manifest.json --header
+src/manifest.h` writes the same text as a C++ string (`kManifest`) to include.
+A device without one (`manifest` unset) sends `null`, and the portal uses its
+product's manifest, if it has one.
 
 ## The MQTT contract
 
@@ -153,7 +216,8 @@ Topics under `sysmaker/<product code>/<device ID>/`: `events`, `state`
 `cmd/firmware`, `cmd/restart`, `cmd/identify`, `cmd/crash`,
 `cmd/bluetooth_forget` and the device's own `cmd/*` from the portal. The full
 description is in the SysMaker platform repository, `docs/architecture.md`
-("MQTT"). What 1.2.0 adds:
+("MQTT"). 2.0.0 changes nothing on the wire: a board on 2.0 sends what one on
+1.3.1 sends, with `"os":"2.0.0"`. What 1.2.0 added:
 
 - `manifest`, QoS 1, retained, on every connect before the online event:
   `{"firmware":"0.8.0","os":"1.2.0","manifest":{…}}` (`null` without one).
@@ -199,7 +263,8 @@ Bluetooth").
 
 ## Bluetooth
 
-NimBLE, as a peripheral. The board advertises under the same name as its setup
+NimBLE, as a peripheral (Arduino-ESP32 on the classic ESP32 is built with
+Bluedroid instead, so there the OS has no Bluetooth). The board advertises under the same name as its setup
 network, with the service UUID `6e5a0001-7b1c-4a5e-9f2d-53594d4b5253` (the name
 is in the scan response). Its characteristics (`…` =
 `-7b1c-4a5e-9f2d-53594d4b5253`):
@@ -260,12 +325,39 @@ at a time per phone: another write meanwhile fails with ATT error `0x83`.
 - A phone connected over Bluetooth counts as activity for setup mode's idle
   timeout, as a phone on the setup network does.
 
+## Serial provisioning
+
+From 2.0, a board without its MQTT credentials listens on its USB serial port
+for a provisioning tool (the platform's browser provisioning, or
+`tools/serial_provision.py`): it says hello with its MAC, makes its own EC
+P-256 key, sends a certificate request, and takes its device ID, hardware
+revision, channel and certificate into `fctry`, then restarts. The key never
+leaves the board. `docs/serial-provisioning.md` has the protocol.
+`tools/provision.sh` still works as before (it erases, flashes and writes the
+factory data with esptool). On ESP-IDF it is `CONFIG_SYSMAKER_SERIAL_PROVISIONING`
+(on by default; about 27 KB of flash).
+
+## Ports
+
+| Port | Chips | Build | Notes |
+| --- | --- | --- | --- |
+| ESP-IDF 6.1 | ESP32-S3, ESP32, ESP32-C3, ESP32-C6 | `idf.py` with `components/sysmaker_os` | menuconfig options under "SysMaker OS" |
+| Arduino-ESP32 4.x | the same | the `SysMakerOS` library; Partition Scheme: Custom with the sketch's `partitions.csv` | `docs/arduino.md` says what differs |
+| PlatformIO | the same | `library.json`, `framework = arduino` or `espidf` | `examples/pio-arduino`, `examples/pio-espidf` |
+| Host | Linux, macOS | `ports/host` (CMake, OpenSSL) | unit tests and the simulator (`docs/simulator.md`) |
+
 ## Releasing SysMaker OS
 
-1. Change it here (build `examples/blank` and a device against it).
+1. Change it here: `ports/host/run_tests.sh`, build `examples/blank` for each
+   chip and a device against it, compile `examples/Lamp` (`docs/cheatsheet.md`).
 2. Bump `VERSION` (MAJOR.MINOR.PATCH), commit, tag `vX.Y.Z`, push the tag.
 3. In each device that should get it: `git -C sysmaker-os fetch --tags && git -C sysmaker-os checkout vX.Y.Z`,
    bump the device's `version.txt`, commit, then `tools/publish_firmware.sh` and roll it out in the portal.
 
 A change to `partitions.csv` can't reach boards over the air: they need
 `tools/provision.sh` again (USB). Keep it fixed within a major version.
+
+## Licence
+
+Apache License 2.0 (`LICENSE`, `NOTICE`). `CONTRIBUTING.md` says how to send
+changes.

@@ -1,0 +1,8 @@
+# SysMaker OS on the classic ESP32 (ESP-IDF adds this file after
+# sdkconfig.defaults when the target is esp32).
+
+# Bluetooth: the controller in BLE-only mode (no Classic Bluetooth), which
+# leaves about 30 KB more RAM.
+CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y
+CONFIG_BTDM_CTRL_MODE_BTDM=n
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=n

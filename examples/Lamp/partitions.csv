@@ -1,0 +1,15 @@
+# SysMaker OS on 4 MB flash: two equal app slots (1.875 MB each) for firmware
+# updates, the factory data (fctry) and the last crash's core dump. Arduino uses
+# this file because it is in the sketch's folder (board menu: Partition Scheme > Custom).
+# Name,   Type, SubType,  Offset,   Size
+nvs,      data, nvs,      0x9000,   0x6000
+otadata,  data, ota,      0xf000,   0x2000
+phy_init, data, phy,      0x11000,  0x1000
+ota_0,    app,  ota_0,    0x20000,  0x1E0000
+ota_1,    app,  ota_1,    0x200000, 0x1E0000
+# Factory data (device ID, hardware revision, channel), written once per board by
+# tools/provision.sh. The firmware only reads it, and erasing Wi-Fi doesn't touch it.
+fctry,    data, nvs,      0x3E0000, 0x6000
+# The last crash's core dump (ELF), until its report reaches the portal
+# (SysMaker OS's crash reports). The rest of the flash: 104 KB.
+coredump, data, coredump, 0x3E6000, 0x1A000

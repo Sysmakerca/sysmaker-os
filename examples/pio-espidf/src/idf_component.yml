@@ -1,0 +1,6 @@
+# What SysMaker OS needs from the ESP Component Registry (the OS's own
+# components/sysmaker_os/idf_component.yml says the same).
+dependencies:
+  espressif/mqtt: "^1.0.0"
+  espressif/cjson: "^1.7.19"
+  espressif/mdns: "^1.15.1"
